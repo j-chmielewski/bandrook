@@ -1,0 +1,256 @@
+use anyhow::{Context, Result};
+use hound::{SampleFormat, WavSpec, WavWriter};
+use rustfft::{Fft, FftPlanner, num_complex::Complex32 as C};
+use std::{
+    collections::VecDeque,
+    f32::consts::PI,
+    fs::{self, File},
+    io::BufWriter,
+    path::PathBuf,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+type Writer = WavWriter<BufWriter<File>>;
+struct Channel {
+    path: PathBuf,
+    bin: usize,
+    last: u64,
+    tail: Vec<C>,
+    prev: C,
+    dc: f32,
+    w: Writer,
+}
+impl Channel {
+    fn finish(self) -> Result<()> {
+        log::debug!("Finalizing recording: {}", self.path.display());
+        self.w
+            .finalize()
+            .with_context(|| format!("finalizing {}", self.path.display()))?;
+        log::info!("Saved recording: {}", self.path.display());
+        Ok(())
+    }
+}
+pub struct Scanner {
+    center: u64,
+    fs: u32,
+    dir: PathBuf,
+    ratio: f32,
+    max: usize,
+    n: usize,
+    m: usize,
+    fft: Arc<dyn Fft<f32>>,
+    ifft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    input: Vec<C>,
+    history: VecDeque<Vec<C>>,
+    power: Vec<f32>,
+    channels: Vec<Channel>,
+    frame: u64,
+    period: u64,
+    seq: u64,
+}
+impl Scanner {
+    pub fn new(center: u64, fs: u32, dir: PathBuf, db: f32, max: usize) -> Result<Self> {
+        fs::create_dir_all(&dir)?;
+        let n = (fs as usize / 1000).next_power_of_two();
+        let m = 32;
+        let mut p = FftPlanner::new();
+        Ok(Self {
+            center,
+            fs,
+            dir,
+            ratio: 10f32.powf(db / 10.),
+            max,
+            n,
+            m,
+            fft: p.plan_fft_forward(n),
+            ifft: p.plan_fft_inverse(m),
+            window: (0..n)
+                .map(|i| 0.5 - 0.5 * (2. * PI * i as f32 / n as f32).cos())
+                .collect(),
+            input: Vec::new(),
+            history: VecDeque::new(),
+            power: vec![0.; n],
+            channels: vec![],
+            frame: 0,
+            period: (fs as u64 * 20 / 1000 / (n as u64 / 2)).max(1),
+            seq: 0,
+        })
+    }
+    pub fn reset(&mut self) -> Result<()> {
+        for ch in self.channels.drain(..) {
+            ch.finish()?;
+        }
+        self.history.clear();
+        self.input.clear();
+        self.power.fill(0.);
+        self.frame = 0;
+        Ok(())
+    }
+    pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
+        self.input.extend(
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| C::new(p[0] as i8 as f32, p[1] as i8 as f32)),
+        );
+        let mut pos = 0;
+        while pos + self.n <= self.input.len() {
+            let mut s: Vec<_> = self.input[pos..pos + self.n]
+                .iter()
+                .zip(&self.window)
+                .map(|(x, w)| x * w)
+                .collect();
+            self.fft.process(&mut s);
+            // Center DC so increasing indices correspond to increasing radio frequency.
+            s.rotate_left(self.n / 2);
+            self.frame += 1;
+            for (p, x) in self.power.iter_mut().zip(&s) {
+                *p += x.norm_sqr();
+            }
+            for c in &mut self.channels {
+                render(c, &s, self.fs, self.frame, &*self.ifft)?;
+            }
+            self.history.push_back(s);
+            if self.history.len() > self.period as usize * 2 {
+                self.history.pop_front();
+            }
+            if self.frame.is_multiple_of(self.period) {
+                self.detect()?;
+                self.power.fill(0.);
+            }
+            pos += self.n / 2;
+        }
+        self.input.drain(..pos);
+        Ok(())
+    }
+    fn detect(&mut self) -> Result<()> {
+        let bw = self.fs as f32 / self.n as f32;
+        let radius = (8000. / bw).ceil() as usize;
+        let mut peaks = vec![];
+        // Median in local spectral tiles resists sparse strong carriers.
+        for (tile, chunk) in self.power.chunks(128).enumerate() {
+            let mut noise = chunk.to_vec();
+            let mid = noise.len() / 2;
+            let floor = (*noise.select_nth_unstable_by(mid, f32::total_cmp).1).max(1.);
+            for (i, &p) in chunk.iter().enumerate() {
+                let k = tile * 128 + i;
+                if k < 32 || k + 32 >= self.n || k.abs_diff(self.n / 2) < 3 {
+                    continue;
+                }
+                if p > floor * self.ratio && p >= self.power[k - 1] && p > self.power[k + 1] {
+                    peaks.push((k, p));
+                }
+            }
+        }
+        // Resolve nearby sidebands in favor of the strongest peak before allocating recorders.
+        peaks.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        let mut used = vec![];
+        for (k, _) in peaks {
+            if used.iter().any(|&v: &usize| v.abs_diff(k) <= radius) {
+                continue;
+            }
+            used.push(k);
+            if let Some(c) = self
+                .channels
+                .iter_mut()
+                .min_by_key(|c| c.bin.abs_diff(k))
+                .filter(|c| c.bin.abs_diff(k) <= radius)
+            {
+                c.last = self.frame;
+                continue;
+            }
+            if self.channels.len() >= self.max {
+                continue;
+            }
+            let bin = k;
+            let hz = self.center as i64
+                + (bw * (bin as isize - self.n as isize / 2) as f32).round() as i64;
+            self.seq += 1;
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+            let path = self.dir.join(format!("{stamp}-{hz}Hz-{}.wav", self.seq));
+            let rate = (bw * self.m as f32).round() as u32;
+            log::debug!("Opening recording: {}", path.display());
+            let file =
+                File::create_new(&path).with_context(|| format!("creating {}", path.display()))?;
+            let mut c = Channel {
+                path: path.clone(),
+                bin,
+                last: self.frame,
+                prev: C::default(),
+                dc: 0.,
+                tail: vec![C::default(); self.m / 2],
+                w: WavWriter::new(
+                    BufWriter::new(file),
+                    WavSpec {
+                        channels: 1,
+                        sample_rate: rate,
+                        bits_per_sample: 16,
+                        sample_format: SampleFormat::Int,
+                    },
+                )?,
+            };
+            // Replay buffered frames before live audio so detection latency does not clip the onset.
+            for (i, s) in self.history.iter().enumerate() {
+                render(
+                    &mut c,
+                    s,
+                    self.fs,
+                    self.frame + 1 - self.history.len() as u64 + i as u64,
+                    &*self.ifft,
+                )?;
+            }
+            log::info!("RX {hz} Hz -> {}", path.display());
+            self.channels.push(c);
+        }
+        let mut i = 0;
+        while i < self.channels.len() {
+            if self.frame - self.channels[i].last >= self.period * 15 {
+                self.channels.swap_remove(i).finish()?;
+            } else {
+                i += 1
+            }
+        }
+        Ok(())
+    }
+}
+// Select a narrow spectral slice, inverse transform and overlap-add Hann frames.
+fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) -> Result<()> {
+    let m = ifft.len();
+    let bw = fs as f32 / s.len() as f32;
+    let mut x = [C::default(); 32];
+    // A half-window hop advances odd bins by half a cycle. Undo this before overlap-add.
+    let sign = if c.bin % 2 == 1 && frame.is_multiple_of(2) {
+        -1.
+    } else {
+        1.
+    };
+    for (i, v) in x.iter_mut().enumerate() {
+        let d = if i < m / 2 {
+            i as isize
+        } else {
+            i as isize - m as isize
+        };
+        let f = d.unsigned_abs() as f32 * bw;
+        let gain = ((7500. - f) / 1500.).clamp(0., 1.);
+        *v = s[(c.bin as isize + d) as usize] * (sign * gain);
+    }
+    ifft.process(&mut x);
+    for i in 0..m / 2 {
+        let z = x[i] + c.tail[i];
+        c.tail[i] = x[i + m / 2];
+        let phase = (z * c.prev.conj()).arg();
+        c.prev = z;
+        // Remove residual tuning offset from the discriminator output.
+        c.dc += (2. * PI * 40. / (bw * m as f32)) * (phase - c.dc);
+        let pcm =
+            ((phase - c.dc) * bw * m as f32 / (2. * PI * 5000.) * 16000.).clamp(-32767., 32767.);
+        c.w.write_sample(pcm as i16)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
