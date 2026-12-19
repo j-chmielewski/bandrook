@@ -4,12 +4,14 @@
   packages = [ pkgs.hackrf (pkgs.python3.withPackages (ps: [ ps.numpy ])) ];
 
   scripts.disk-check.exec = ''
-    python - <<'PY'
-    import os, shutil, tempfile
-    for path in (os.environ['DEVENV_ROOT'], tempfile.gettempdir()):
-        if shutil.disk_usage(path).free < (12 << 30):
-            raise SystemExit(f'Need 10 GiB reserve and 2 GiB build margin: {path}')
-    PY
+    set -eo pipefail
+    for path in "$DEVENV_ROOT" "''${TMPDIR:-/tmp}"; do
+      available=$(df -B1 --output=avail "$path" | tail -1)
+      if (( available < 12 << 30 )); then
+        echo "Need 10 GiB reserve and 2 GiB build margin: $path" >&2
+        exit 1
+      fi
+    done
   '';
   scripts.check-all.exec = ''
     set -e

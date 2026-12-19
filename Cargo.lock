@@ -312,6 +312,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]
@@ -456,6 +457,7 @@ dependencies = [
  "ctrlc",
  "env_logger",
  "hound",
+ "jiff",
  "log",
  "rustfft",
  "rustix 1.1.6",

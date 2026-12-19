@@ -1,5 +1,7 @@
 mod scanner;
+mod session;
 mod sigmf;
+mod speech;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use scanner::Scanner;
@@ -23,6 +25,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Rank a completed 10 MS/s WAV session without opening USB.
+    Review { session: PathBuf },
     /// Scan live HackRF IQ for active narrowband channels.
     Scan {
         #[command(flatten)]
@@ -61,6 +65,9 @@ struct Radio {
 }
 #[derive(Args)]
 struct Output {
+    /// Create a new session with all/, speech/ and speech.m3u (10 MS/s only).
+    #[arg(long, requires = "output_dir")]
+    speech: bool,
     /// WAV destination. Defaults to recordings/live for scan or recordings/replay for replay.
     #[arg(long)]
     output_dir: Option<PathBuf>,
@@ -72,6 +79,9 @@ struct Output {
 }
 impl Output {
     fn scanner(self, center: u64, rate: u32, default_dir: &str) -> Result<Scanner> {
+        if self.speech {
+            session::check_rate(rate)?;
+        }
         ensure!(
             self.threshold_db.is_finite() && self.threshold_db > 0.,
             "threshold must be positive"
@@ -121,7 +131,6 @@ impl Radio {
     }
 }
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     // Preserve the original live CLI when tuning flags precede any subcommand.
     let mut args: Vec<_> = std::env::args_os().collect();
     if args
@@ -134,7 +143,11 @@ fn main() -> ExitCode {
     match run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            log::error!("{e:#}");
+            if log::log_enabled!(log::Level::Error) {
+                log::error!("{e:#}");
+            } else {
+                eprintln!("{e:#}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -144,18 +157,33 @@ fn run(command: Command) -> Result<()> {
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
     match command {
-        Command::Scan { radio, output } => {
-            scan(radio, output, &running).context("Live scan failed")
+        Command::Scan { radio, output } => live_session(radio, output, &running),
+        Command::Review { session } => {
+            session::logger().init();
+            speech::review(&session).with_context(|| format!("ranking {}", session.display()))
         }
         Command::Capture {
             radio,
             duration,
             output,
-        } => sigmf::capture(&radio, duration, &output, &running)
-            .with_context(|| format!("Capture failed: {}", output.display())),
-        Command::Replay { input, output } => sigmf::replay(&input, output, &running)
-            .with_context(|| format!("Replay failed: {}", input.display())),
+        } => {
+            session::logger().init();
+            sigmf::capture(&radio, duration, &output, &running)
+                .with_context(|| format!("Capture failed: {}", output.display()))
+        }
+        Command::Replay { input, output } => session::run(output, |out| {
+            sigmf::replay(&input, out, &running)
+                .with_context(|| format!("Replay failed: {}", input.display()))
+        }),
     }
+}
+fn live_session(radio: Radio, output: Output, running: &AtomicBool) -> Result<()> {
+    if output.speech {
+        session::check_rate(radio.sample_rate)?;
+    }
+    session::run(output, |out| {
+        scan(radio, out, running).context("Live scan failed")
+    })
 }
 fn scan(radio: Radio, output: Output, running: &AtomicBool) -> Result<()> {
     log::debug!("Starting scan: center_hz={}", radio.center_hz);

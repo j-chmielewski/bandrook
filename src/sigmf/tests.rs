@@ -19,6 +19,7 @@ fn test_short_reads_preserve_sample_count_and_replay_without_radio() -> Result<(
     let meta = base.with_extension("sigmf-meta");
     assert_eq!(fs::metadata(&data)?.len(), 4000000);
     let output = || Output {
+        speech: false,
         output_dir: Some(dir.path().join("audio")),
         threshold_db: 12.,
         max_channels: 1,
