@@ -1,3 +1,5 @@
+#[cfg(feature = "gui")]
+mod prototype;
 mod scanner;
 mod session;
 mod sigmf;
@@ -25,6 +27,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open the synthetic GPUI prototype. No radio, recording or playback.
+    Gui,
     /// Rank a completed 10 MS/s WAV session without opening USB.
     Review { session: PathBuf },
     /// Scan live HackRF IQ for active narrowband channels.
@@ -144,6 +148,21 @@ fn main() -> ExitCode {
         args.insert(1, "scan".into());
     }
     let cli = Cli::parse_from(args);
+    if matches!(cli.command, Command::Gui) {
+        #[cfg(feature = "gui")]
+        {
+            env_logger::Builder::from_env(
+                env_logger::Env::default().default_filter_or("warn,omniband=info"),
+            )
+            .init();
+            return prototype::run();
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            eprintln!("Build with --features gui or run gui-prototype in devenv.");
+            return ExitCode::FAILURE;
+        }
+    }
     match run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -161,6 +180,7 @@ fn run(command: Command) -> Result<()> {
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
     match command {
+        Command::Gui => unreachable!("GUI runs on the main thread without the radio dispatcher"),
         Command::Scan { radio, output } => live_session(radio, output, &running),
         Command::Review { session } => {
             session::logger().init();
