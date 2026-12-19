@@ -65,6 +65,8 @@ struct Radio {
 }
 #[derive(Args)]
 struct Output {
+    #[arg(skip)]
+    completed: Option<std::sync::mpsc::SyncSender<PathBuf>>,
     /// Create a new session with all/, speech/ and speech.m3u (10 MS/s only).
     #[arg(long, requires = "output_dir")]
     speech: bool,
@@ -91,13 +93,15 @@ impl Output {
             .unwrap_or_else(|| PathBuf::from(default_dir));
         std::fs::create_dir_all(&dir)?;
         sigmf::check_space(&dir, 0)?;
-        Scanner::new(
+        let mut scanner = Scanner::new(
             center,
             rate,
             dir,
             self.threshold_db,
             self.max_channels as usize,
-        )
+        )?;
+        scanner.completed = self.completed;
+        Ok(scanner)
     }
 }
 const BLOCK: usize = 131072;

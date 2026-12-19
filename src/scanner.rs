@@ -7,7 +7,10 @@ use std::{
     fs::{self, File},
     io::BufWriter,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{SyncSender, TrySendError},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -24,12 +27,27 @@ struct Channel {
     w: Writer,
 }
 impl Channel {
-    fn finish(self) -> Result<()> {
+    fn finish(self, completed: &mut Option<SyncSender<PathBuf>>) -> Result<()> {
         log::debug!("Finalizing recording: {}", self.path.display());
         self.w
             .finalize()
             .with_context(|| format!("finalizing {}", self.path.display()))?;
         log::info!("Saved recording: {}", self.path.display());
+        // Publish only finalized headers. A slow classifier must never stall IQ processing.
+        if let Some(tx) = completed {
+            match tx.try_send(self.path) {
+                Ok(()) => (),
+                Err(TrySendError::Full(path)) => log::warn!(
+                    "Speech backlog, deferred until shutdown: {}",
+                    path.display()
+                ),
+                Err(TrySendError::Disconnected(_)) => {
+                    // Preserve the archive. The session reports the worker error on join.
+                    log::warn!("Speech worker stopped, continuing with WAV archive only");
+                    *completed = None;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -51,6 +69,7 @@ pub struct Scanner {
     frame: u64,
     period: u64,
     seq: u64,
+    pub completed: Option<SyncSender<PathBuf>>,
 }
 impl Scanner {
     pub fn new(center: u64, fs: u32, dir: PathBuf, db: f32, max: usize) -> Result<Self> {
@@ -78,11 +97,12 @@ impl Scanner {
             frame: 0,
             period: (fs as u64 * 20 / 1000 / (n as u64 / 2)).max(1),
             seq: 0,
+            completed: None,
         })
     }
     pub fn reset(&mut self) -> Result<()> {
         for ch in self.channels.drain(..) {
-            ch.finish()?;
+            ch.finish(&mut self.completed)?;
         }
         self.history.clear();
         self.input.clear();
@@ -242,7 +262,7 @@ impl Scanner {
         let mut i = 0;
         while i < self.channels.len() {
             if self.frame - self.channels[i].last >= self.period * 15 {
-                self.channels.swap_remove(i).finish()?;
+                self.channels.swap_remove(i).finish(&mut self.completed)?;
             } else {
                 i += 1
             }

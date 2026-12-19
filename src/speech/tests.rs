@@ -72,3 +72,60 @@ fn test_invalid_input_does_not_publish_partial_results() -> Result<()> {
     assert!(!dir.path().join("speech.m3u").exists());
     Ok(())
 }
+
+#[test]
+fn test_worker_publishes_before_shutdown_and_retracts_four_repeats() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let all = dir.join("all");
+    fs::create_dir(&all)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let worker = start(dir, rx)?;
+    let playlist = dir.join("speech.m3u");
+    for (index, id) in [3, 1, 2, 4].into_iter().enumerate() {
+        let path = all.join(format!("{id}-150000000Hz-{id}.wav"));
+        write_signal(&path, 32, true)?;
+        tx.send(path)?;
+        // Observe each snapshot while the sender is still open. Closing it here
+        // would let the final archive pass mask a missed live notification.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let expected = (index + 1) % 4;
+        loop {
+            let list = fs::read_to_string(&playlist)?;
+            let names: Vec<_> = list.lines().skip(1).collect();
+            if names.len() == expected && dir.join("speech").read_dir()?.count() == expected {
+                assert!(names.is_sorted());
+                assert!(names.iter().all(|n| dir.join(n).is_file()));
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "live playlist did not update: {list}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    drop(tx);
+    worker.join().unwrap()?;
+    assert_eq!(all.read_dir()?.count(), 4);
+    Ok(())
+}
+
+#[test]
+fn test_shutdown_recovers_missing_notifications_without_double_counting() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let all = dir.join("all");
+    fs::create_dir(&all)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    for id in 1..=3 {
+        let path = all.join(format!("{id}-150000000Hz-{id}.wav"));
+        write_signal(&path, 32, true)?;
+        assert_eq!(tx.try_send(path).is_ok(), id == 1);
+    }
+    drop(tx);
+    start(dir, rx)?.join().unwrap()?;
+    assert_eq!(dir.join("speech").read_dir()?.count(), 3);
+    Ok(())
+}

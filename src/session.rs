@@ -1,4 +1,4 @@
-//! A speech session owns a fresh archive and ranks it only after all WAVs close.
+//! A speech session owns a fresh archive and ranks each finalized WAV in the background.
 use crate::{Output, speech};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -43,9 +43,19 @@ pub fn run(mut output: Output, receive: impl FnOnce(Output) -> Result<()>) -> Re
         .target(env_logger::Target::Pipe(Box::new(Tee(log))))
         .init();
     log::info!("Starting speech session: dir={}", dir.display());
-    output.output_dir = Some(dir.join("all"));
-    receive(output)?;
-    speech::review(&dir).with_context(|| format!("ranking {}", dir.display()))
+    let archive = dir.join("all");
+    fs::create_dir(&archive)?;
+    output.output_dir = Some(archive);
+    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    output.completed = Some(tx);
+    let worker = speech::start(&dir, rx)?;
+    // Dropping the scanner closes the only sender. Drain and join even on USB errors.
+    let result = receive(output);
+    worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("speech worker panicked"))?
+        .with_context(|| format!("ranking {}", dir.display()))?;
+    result
 }
 
 pub fn check_rate(rate: u32) -> Result<()> {

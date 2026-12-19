@@ -1,6 +1,12 @@
-//! Offline v2 speech candidates for completed Omniband 10 MS/s sessions.
+//! Incremental v2 ranking for live and archived 10 MS/s sessions.
 use anyhow::{Context, Result, ensure};
 use rustfft::{Fft, FftPlanner, num_complex::Complex64};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::PathBuf,
+    sync::{Arc, mpsc::Receiver},
+    thread,
+};
 use std::{f64::consts::TAU, fs, io::Write, os::unix::fs::symlink, path::Path};
 
 const RATE: u32 = 19_531;
@@ -91,22 +97,147 @@ fn analyze(path: &Path, fft: &dyn Fft<f64>, window: &[f64; FRAME]) -> Result<Opt
     }))
 }
 
-fn repeated(c: &Candidate, candidates: &[Candidate]) -> bool {
-    // Count three other matches without allocating a quadratic similarity matrix.
-    candidates
-        .iter()
-        .filter(|other| {
-            !std::ptr::eq(c, *other)
-                && c.active.min(other.active) * 10 >= c.active.max(other.active) * 9
-                && c.spectrum
-                    .iter()
-                    .zip(&other.spectrum)
-                    .map(|(x, y)| x * y)
-                    .sum::<f64>()
-                    >= 0.98
-        })
-        .nth(2)
-        .is_some()
+fn similar(a: &Candidate, b: &Candidate) -> bool {
+    a.active.min(b.active) * 10 >= a.active.max(b.active) * 9
+        && a.spectrum
+            .iter()
+            .zip(&b.spectrum)
+            .map(|(x, y)| x * y)
+            .sum::<f64>()
+            >= 0.98
+}
+
+struct Ranking {
+    fft: Arc<dyn Fft<f64>>,
+    window: [f64; FRAME],
+    seen: Vec<(Candidate, usize)>,
+    selected: BTreeSet<String>,
+}
+
+impl Ranking {
+    fn new() -> Self {
+        Self {
+            fft: FftPlanner::new().plan_fft_forward(FRAME),
+            window: std::array::from_fn(|i| {
+                0.5 - 0.5 * (TAU * i as f64 / (FRAME - 1) as f64).cos()
+            }),
+            seen: Vec::new(),
+            selected: BTreeSet::new(),
+        }
+    }
+
+    fn add(&mut self, path: &Path) -> Result<Vec<String>> {
+        let mut removed = Vec::new();
+        let Some(c) = analyze(path, &*self.fft, &self.window)
+            .with_context(|| format!("analyzing {}", path.display()))?
+        else {
+            return Ok(removed);
+        };
+        let mut matches = 0;
+        // Each pair contributes once to both counts. Even rejected candidates
+        // remain evidence of repetition for later arrivals.
+        for (old, count) in &mut self.seen {
+            if similar(old, &c) {
+                matches += 1;
+                *count += 1;
+                if *count == 3 {
+                    self.selected.remove(&old.name);
+                    removed.push(old.name.clone());
+                }
+            }
+        }
+        if matches < 3 {
+            self.selected.insert(c.name.clone());
+        }
+        self.seen.push((c, matches));
+        Ok(removed)
+    }
+
+    fn write_list(&self, out: &mut impl Write) -> Result<()> {
+        writeln!(out, "#EXTM3U")?;
+        for name in &self.selected {
+            writeln!(out, "speech/{name}")?;
+        }
+        Ok(())
+    }
+}
+
+fn publish(dir: &Path, rank: &Ranking) -> Result<()> {
+    // Replace the playlist atomically so concurrent readers never see half a list.
+    let mut list = tempfile::NamedTempFile::new_in(dir)?;
+    rank.write_list(&mut list)?;
+    list.persist(dir.join("speech.m3u"))?;
+    Ok(())
+}
+
+fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<()> {
+    log::debug!("Ranking finalized WAV: {}", path.display());
+    let removed = rank.add(path)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("invalid recording name")?;
+    let added = rank.selected.contains(name);
+    if !added && removed.is_empty() {
+        return Ok(());
+    }
+    let links = dir.join("speech");
+    if added {
+        symlink(Path::new("../all").join(name), links.join(name))?;
+    }
+    // Add new links before publication, and retire only our old links afterwards.
+    publish(dir, rank)?;
+    for old in &removed {
+        let link = links.join(old);
+        if link.is_symlink() && fs::read_link(&link)? == Path::new("../all").join(old) {
+            fs::remove_file(link)?;
+        }
+    }
+    log::info!(
+        "Updated speech candidates: file={name} added={added} withdrawn={} selected={}",
+        removed.len(),
+        rank.selected.len()
+    );
+    Ok(())
+}
+
+pub fn start(dir: &Path, rx: Receiver<PathBuf>) -> Result<thread::JoinHandle<Result<()>>> {
+    let dir = dir.to_owned();
+    let mut rank = Ranking::new();
+    fs::create_dir(dir.join("speech"))?;
+    publish(&dir, &rank)?;
+    Ok(thread::Builder::new()
+        .name("speech-v2".into())
+        .spawn(move || {
+            let mut done = HashSet::new();
+            for path in rx {
+                update(&dir, &mut rank, &path)?;
+                done.insert(path);
+            }
+            // The archive is stable only after the sender closes. Recover notifications
+            // skipped when the bounded queue filled, without re-reading processed audio.
+            for entry in fs::read_dir(dir.join("all"))? {
+                let path = entry?.path();
+                if recording(&path) && !done.contains(&path) {
+                    update(&dir, &mut rank, &path)?;
+                    done.insert(path);
+                }
+            }
+            log::info!(
+                "Ranked speech candidates: selected={} total={} playlist={}",
+                rank.selected.len(),
+                done.len(),
+                dir.join("speech.m3u").display()
+            );
+            Ok(())
+        })?)
+}
+
+fn recording(path: &Path) -> bool {
+    path.extension().is_some_and(|s| s == "wav")
+        && path
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().contains("Hz-"))
 }
 
 pub fn review(dir: &Path) -> Result<()> {
@@ -122,40 +253,25 @@ pub fn review(dir: &Path) -> Result<()> {
     } else {
         Path::new("")
     };
-    let fft = FftPlanner::new().plan_fft_forward(FRAME);
-    let window = std::array::from_fn(|i| 0.5 - 0.5 * (TAU * i as f64 / (FRAME - 1) as f64).cos());
+    let mut rank = Ranking::new();
     let mut total = 0;
-    let mut candidates = Vec::new();
     for entry in fs::read_dir(dir.join(archive))? {
         let path = entry?.path();
-        if path.extension().is_none_or(|s| s != "wav")
-            || !path.file_name().unwrap().to_string_lossy().contains("Hz-")
-        {
-            continue;
-        }
-        total += 1;
-        if let Some(c) = analyze(&path, &*fft, &window)
-            .with_context(|| format!("analyzing {}", path.display()))?
-        {
-            candidates.push(c);
+        if recording(&path) {
+            rank.add(&path)?;
+            total += 1;
         }
     }
-    candidates.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     // Stage both outputs before publishing. Relative links survive moving the session.
     let links = tempfile::tempdir_in(dir)?;
     let mut list = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(list, "#EXTM3U")?;
-    let mut selected = Vec::new();
-    for c in &candidates {
-        if repeated(c, &candidates) {
-            continue;
-        }
+    rank.write_list(&mut list)?;
+    let selected = &rank.selected;
+    for name in selected {
         symlink(
-            Path::new("..").join(archive).join(&c.name),
-            links.path().join(&c.name),
+            Path::new("..").join(archive).join(name),
+            links.path().join(name),
         )?;
-        writeln!(list, "speech/{}", c.name)?;
-        selected.push(&c.name);
     }
     rustix::fs::renameat_with(
         rustix::fs::CWD,
