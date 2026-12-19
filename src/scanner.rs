@@ -16,9 +16,11 @@ struct Channel {
     path: PathBuf,
     bin: usize,
     last: u64,
+    narrow: bool,
     tail: Vec<C>,
     prev: C,
     dc: f32,
+    squelch_power: f32,
     w: Writer,
 }
 impl Channel {
@@ -133,6 +135,11 @@ impl Scanner {
     fn detect(&mut self) -> Result<()> {
         let bw = self.fs as f32 / self.n as f32;
         let radius = (8000. / bw).ceil() as usize;
+        // Fall back to a narrower passband unless a fresh opening-level peak
+        // confirms the channel during this detection period.
+        for c in &mut self.channels {
+            c.narrow = true;
+        }
         let mut peaks = vec![];
         // Median in local spectral tiles resists sparse strong carriers.
         for (tile, chunk) in self.power.chunks(128).enumerate() {
@@ -144,15 +151,29 @@ impl Scanner {
                 if k < 32 || k + 32 >= self.n || k.abs_diff(self.n / 2) < 3 {
                     continue;
                 }
-                if p > floor * self.ratio && p >= self.power[k - 1] && p > self.power[k + 1] {
-                    peaks.push((k, p));
+                if p <= floor * self.ratio.min(4.)
+                    || p < self.power[k - 1]
+                    || p <= self.power[k + 1]
+                {
+                    continue;
+                }
+                // Restrict weak peaks to the channel core so a neighbor's outer
+                // sidebands cannot keep a silent recorder open.
+                if p > floor * self.ratio {
+                    peaks.push((k, p, floor));
+                } else if let Some(c) = self
+                    .channels
+                    .iter_mut()
+                    .find(|c| c.bin.abs_diff(k) as f32 * bw <= 2500.)
+                {
+                    c.last = self.frame;
                 }
             }
         }
         // Resolve nearby sidebands in favor of the strongest peak before allocating recorders.
         peaks.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         let mut used = vec![];
-        for (k, _) in peaks {
+        for (k, _, floor) in peaks {
             if used.iter().any(|&v: &usize| v.abs_diff(k) <= radius) {
                 continue;
             }
@@ -164,6 +185,7 @@ impl Scanner {
                 .filter(|c| c.bin.abs_diff(k) <= radius)
             {
                 c.last = self.frame;
+                c.narrow = false;
                 continue;
             }
             if self.channels.len() >= self.max {
@@ -187,8 +209,12 @@ impl Scanner {
                 path: path.clone(),
                 bin,
                 last: self.frame,
+                narrow: false,
                 prev: C::default(),
                 dc: 0.,
+                // The tile median covers one bin over a full detection period. Scale it
+                // to the gate bandwidth and one frame, allowing for noise fluctuations.
+                squelch_power: 6. * floor * (2 * gate_radius(bw) + 1) as f32 / self.period as f32,
                 tail: vec![C::default(); self.m / 2],
                 w: WavWriter::new(
                     BufWriter::new(file),
@@ -257,10 +283,31 @@ fn carrier_bin(power: &[f32], peak: usize, bin_hz: f32) -> usize {
     center
 }
 
+// Only the inner 8 kHz controls muting to reduce leakage from adjacent transmitters.
+fn gate_radius(bin_hz: f32) -> usize {
+    (4000. / bin_hz).floor() as usize
+}
+
 // Select a narrow spectral slice, inverse transform and overlap-add Hann frames.
 fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) -> Result<()> {
     let m = ifft.len();
     let bw = fs as f32 / s.len() as f32;
+    let radius = gate_radius(bw);
+    let power = s[c.bin - radius..=c.bin + radius]
+        .iter()
+        .map(|z| z.norm_sqr())
+        .sum::<f32>();
+    if power < c.squelch_power {
+        // Keep the WAV timeline during hang time. Reset phase and overlap so the next
+        // burst cannot mix with stale samples from before the gap.
+        c.tail.fill(C::default());
+        c.prev = C::default();
+        c.dc = 0.;
+        for _ in 0..m / 2 {
+            c.w.write_sample(0i16)?;
+        }
+        return Ok(());
+    }
     let mut x = [C::default(); 32];
     // A half-window hop advances odd bins by half a cycle. Undo this before overlap-add.
     let sign = if c.bin % 2 == 1 && frame.is_multiple_of(2) {
@@ -268,6 +315,7 @@ fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) ->
     } else {
         1.
     };
+    let cutoff = if c.narrow { 4000. } else { 7500. };
     for (i, v) in x.iter_mut().enumerate() {
         let d = if i < m / 2 {
             i as isize
@@ -275,7 +323,7 @@ fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) ->
             i as isize - m as isize
         };
         let f = d.unsigned_abs() as f32 * bw;
-        let gain = ((7500. - f) / 1500.).clamp(0., 1.);
+        let gain = ((cutoff - f) / 1500.).clamp(0., 1.);
         *v = s[(c.bin as isize + d) as usize] * (sign * gain);
     }
     ifft.process(&mut x);
