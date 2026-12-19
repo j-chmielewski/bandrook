@@ -23,7 +23,7 @@ pub(super) struct Capture {
     samples: u64,
 }
 pub(super) struct Source {
-    pub backend: crate::Backend,
+    pub receiver: crate::Receiver,
     pub capture: Option<Capture>,
     pub failed: bool,
     pub message: String,
@@ -36,7 +36,7 @@ struct Job {
     task: JoinHandle<Result<u64>>,
 }
 impl Source {
-    pub fn new(path: Option<PathBuf>, backend: crate::Backend) -> Result<Self> {
+    pub fn new(path: Option<PathBuf>, receiver: crate::Receiver) -> Result<Self> {
         let capture = if let Some(path) = path {
             let input = Replay::open(&path)?;
 
@@ -54,13 +54,19 @@ impl Source {
         let message = if capture.is_some() {
             "Press Scan to replay from the beginning."
         } else {
-            "Press Scan to open HackRF One and save recordings."
+            "Press Scan to open the receiver and save recordings."
+        };
+        let message = message.to_owned();
+        let message = if capture.is_none() {
+            format!("{} · {message}", receiver.key())
+        } else {
+            message
         };
         Ok(Self {
-            backend,
+            receiver,
             capture,
             failed: false,
-            message: message.into(),
+            message,
             job: None,
         })
     }
@@ -80,7 +86,7 @@ impl Source {
         self.capture.as_ref().map(|c| c.samples / u64::from(c.rate))
     }
     fn start(&mut self, request: Request) -> Result<()> {
-        let backend = self.backend;
+        let receiver = self.receiver.clone();
         let capture = self.capture.clone();
         let kind = if capture.is_some() { "replay" } else { "live" };
         self.failed = false;
@@ -136,7 +142,15 @@ impl Source {
                         input.play(out, &flag, Some(tx))
                     } else {
                         let radio = Radio {
-                            backend,
+                            gain: if receiver.generic() {
+                                crate::soapy::Gain {
+                                    gain: (!settings.agc).then_some(settings.gain),
+                                    agc: settings.agc,
+                                }
+                            } else {
+                                Default::default()
+                            },
+                            receiver,
                             center_hz: (settings.center * 1e6).round() as u64,
                             sample_rate: settings.rate,
                             lna_gain: settings.lna,

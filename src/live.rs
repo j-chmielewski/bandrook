@@ -28,12 +28,6 @@ impl Input for Box<dyn Input> {
         (**self).read(limit, running)
     }
 }
-impl Input for seify_hackrfone::RxStream {
-    fn read(&mut self, limit: usize, _: &AtomicBool) -> Result<&[u8]> {
-        self.read_sync(limit).context("HackRF read failed")
-    }
-}
-
 pub fn scan(
     radio: Radio,
     output: Output,
@@ -43,7 +37,7 @@ pub fn scan(
     receive(&radio, output, running, display, || {
         radio
             .start()
-            .context("Cannot open HackRF One. Check USB, permissions and other SDR applications")
+            .context("Cannot open receiver. Check device, settings and permissions")
     })
 }
 

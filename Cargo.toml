@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-soapysdr = { version = "0.5.1", optional = true }
-bytemuck = {version="1", optional=true}
-num-complex = {version="0.4", features=["bytemuck"], optional=true}
+soapysdr = "0.5.1"
+bytemuck = "1"
+num-complex = { version = "0.4", features = ["bytemuck"] }
 cpal = { version = "0.16", optional = true }
 crossbeam-queue = { version = "0.3", optional = true }
 fs2 = "0.4"
@@ -17,7 +17,6 @@ env_logger = "0.11.12"
 hound = "3.5.1"
 log = "0.4.35"
 rustfft = "6.4.1"
-seify-hackrfone = "0.2.2"
 serde_json = "1"
 tempfile = "3"
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
@@ -30,7 +29,6 @@ rustix = { version = "1", features = ["fs"] }
 
 [features]
 default = ["gui"]
-soapy = ["dep:soapysdr", "dep:bytemuck", "dep:num-complex"]
 gui = ["dep:cpal", "dep:crossbeam-queue", "dep:gpui", "dep:gpui_platform", "dep:image"]
 
 [target.'cfg(windows)'.dependencies]

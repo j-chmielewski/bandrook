@@ -6,13 +6,12 @@ mod resample;
 mod scanner;
 mod session;
 mod sigmf;
-#[cfg(feature = "soapy")]
 mod soapy;
 mod speech;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use scanner::Scanner;
-use seify_hackrfone::{Config, HackRf};
+use soapy::Selector as Receiver;
 use std::{
     path::PathBuf,
     process::ExitCode,
@@ -23,14 +22,14 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(about = "Scan narrowband FM or record and replay HackRF IQ.")]
+#[command(about = "Scan narrowband FM or record and replay IQ.")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Open the desktop receiver. Only Scan in HackRF mode opens USB.
+    /// Open the desktop receiver. Only Scan in live mode opens a receiver.
     Gui {
         /// Replay a SigMF capture at real time and save a new session.
         #[arg(long)]
@@ -38,13 +37,17 @@ enum Command {
         /// Use a synthetic preview without a radio or files.
         #[arg(long, conflicts_with = "replay")]
         synthetic: bool,
-        /// Hardware backend for live reception only.
-        #[arg(long,value_enum,default_value_t=Backend::Native,conflicts_with_all=["synthetic","replay"])]
-        backend: Backend,
+        #[command(flatten)]
+        receiver: Receiver,
+    },
+    /// Open one explicitly selected Soapy device and print RX capabilities without streaming.
+    Probe {
+        #[command(flatten)]
+        device: soapy::Selector,
     },
     /// Rank a completed 19531 Hz WAV session without opening USB.
     Review { session: PathBuf },
-    /// Scan live HackRF IQ for active narrowband channels.
+    /// Scan live IQ for active narrowband channels.
     Scan {
         #[command(flatten)]
         radio: Radio,
@@ -67,16 +70,12 @@ enum Command {
         output: Output,
     },
 }
-#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
-enum Backend {
-    Native,
-    #[cfg(feature = "soapy")]
-    Soapy,
-}
 #[derive(Args)]
 struct Radio {
-    #[arg(long,value_enum,default_value_t=Backend::Native)]
-    backend: Backend,
+    #[command(flatten)]
+    receiver: Receiver,
+    #[command(flatten)]
+    gain: soapy::Gain,
     #[arg(long, value_parser = clap::value_parser!(u64).range(1_000_000..=6_000_000_000))]
     center_hz: u64,
     #[arg(long, default_value = "8000000", value_parser = clap::value_parser!(u32).range(2_000_000..=20_000_000))]
@@ -132,36 +131,17 @@ impl Output {
 const BLOCK: usize = 131072;
 impl Radio {
     fn start(&self) -> Result<Box<dyn live::Input>> {
+        self.receiver.validate()?;
         ensure!(
-            self.lna_gain.is_multiple_of(8) && self.vga_gain.is_multiple_of(2),
+            self.receiver.generic() || self.gain == soapy::Gain::default(),
+            "HackRF uses --lna-gain and --vga-gain"
+        );
+        ensure!(
+            self.receiver.generic()
+                || self.lna_gain.is_multiple_of(8) && self.vga_gain.is_multiple_of(2),
             "LNA and VGA gains must be multiples of 8 and 2 dB respectively"
         );
-        #[cfg(feature = "soapy")]
-        if self.backend == Backend::Soapy {
-            return soapy::open(self);
-        }
-        log::debug!(
-            "Opening {:?} HackRF: center_hz={} sample_rate={}",
-            self.backend,
-            self.center_hz,
-            self.sample_rate
-        );
-        let radio = Arc::new(HackRf::open_first()?);
-        radio.start_rx(&Config {
-            frequency_hz: self.center_hz,
-            sample_rate_hz: self.sample_rate,
-            lna_db: self.lna_gain,
-            vga_db: self.vga_gain,
-            ..Config::rx_default()
-        })?;
-        // Keep multiple USB transfers pending while processing the last completion.
-        let stream = radio.start_rx_stream(BLOCK)?;
-        log::info!(
-            "Receiving HackRF: center_hz={} sample_rate={}",
-            self.center_hz,
-            self.sample_rate
-        );
-        Ok(Box::new(stream))
+        soapy::open(self)
     }
 }
 fn main() -> ExitCode {
@@ -181,20 +161,28 @@ fn main() -> ExitCode {
     if let Command::Gui {
         replay,
         synthetic,
-        backend,
+        receiver,
     } = cli.command
     {
+        if let Err(e) = receiver.validate() {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+        if (synthetic || replay.is_some()) && receiver != Receiver::default() {
+            eprintln!("A live receiver cannot be combined with replay or simulation");
+            return ExitCode::FAILURE;
+        }
         #[cfg(feature = "gui")]
         {
             env_logger::Builder::from_env(
                 env_logger::Env::default().default_filter_or("warn,omniband=info"),
             )
             .init();
-            return prototype::run(replay, synthetic, backend);
+            return prototype::run(replay, synthetic, receiver);
         }
         #[cfg(not(feature = "gui"))]
         {
-            let _ = (replay, synthetic, backend);
+            let _ = (replay, synthetic, receiver);
             eprintln!("Build with --features gui or run omniband-gui in devenv.");
             return ExitCode::FAILURE;
         }
@@ -220,6 +208,10 @@ fn run(command: Command) -> Result<()> {
             unreachable!("GUI runs on the main thread without the radio dispatcher")
         }
         Command::Scan { radio, output } => live_session(radio, output, &running),
+        Command::Probe { device } => {
+            session::logger().init();
+            soapy::probe(device)
+        }
         Command::Review { session } => {
             session::logger().init();
             speech::review(&session).with_context(|| format!("ranking {}", session.display()))

@@ -13,6 +13,9 @@
         let
           pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
           omniband = import ./nix/package.nix { inherit pkgs; };
-        in { inherit omniband; default = omniband; });
+        in {
+          inherit omniband;
+          default = omniband;
+        });
     };
 }

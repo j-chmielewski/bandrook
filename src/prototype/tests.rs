@@ -4,6 +4,9 @@ use super::{Field, Settings, spectrum};
 fn test_gain_steps_and_invalid_edits_preserve_receiver_values() {
     let mut settings = Settings::default();
     for (field, invalid, valid) in [
+        (Field::Rate, 1.9, 2.4),
+        (Field::Agc, 2., 1.),
+        (Field::Gain, f64::INFINITY, -2.),
         (Field::Lna, 23., 32.),
         (Field::Vga, 65., 28.),
         (Field::Threshold, 0., 9.),

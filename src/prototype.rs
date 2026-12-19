@@ -34,7 +34,7 @@ static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn run(
     path: Option<std::path::PathBuf>,
     synthetic: bool,
-    backend: crate::Backend,
+    receiver: crate::Receiver,
 ) -> std::process::ExitCode {
     log::debug!("Opening GPUI window: replay={}", path.is_some());
     if let Err(e) =
@@ -44,7 +44,7 @@ pub fn run(
         return std::process::ExitCode::FAILURE;
     }
     let source = match (!synthetic)
-        .then(|| receiver::Source::new(path, backend))
+        .then(|| receiver::Source::new(path, receiver))
         .transpose()
     {
         Ok(source) => source,
@@ -70,7 +70,7 @@ pub fn run(
                 titlebar: Some(TitlebarOptions {
                     title: Some(
                         if source.as_ref().is_some_and(|s| s.capture.is_none()) {
-                            "Omniband · HackRF One"
+                            "Omniband · Receiver"
                         } else if source.is_some() {
                             "Omniband · SigMF replay"
                         } else {
@@ -354,11 +354,7 @@ impl Prototype {
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if self.live() {
-                        if self.source.as_ref().unwrap().backend == crate::Backend::Native {
-                            "HACKRF ONE"
-                        } else {
-                            "SOAPY · HACKRF"
-                        }
+                        "SOAPY SDR"
                     } else if self.replay() {
                         "REPLAY"
                     } else {
@@ -370,7 +366,7 @@ impl Prototype {
                 if self.mode == Mode::Idle {
                     "Receiver idle  ·  USB closed"
                 } else {
-                    "HackRF One  /  RX only"
+                    "Receiver  /  RX only"
                 }
             } else if self.replay() {
                 "SigMF   /   1× · No radio"
@@ -443,7 +439,7 @@ impl Render for Prototype {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
-        let compact = width < 1020.;
+        let compact = width < 1100.;
         // Reserve room for status, tabs and three rows before growing the plots.
         let available = f32::from(viewport.height);
         let reserve = if compact { 434. } else { 367. };

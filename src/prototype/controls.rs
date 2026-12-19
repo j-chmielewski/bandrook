@@ -4,6 +4,8 @@ use super::*;
 pub(super) enum Field {
     Center,
     Rate,
+    Gain,
+    Agc,
     Lna,
     Vga,
     Threshold,
@@ -15,6 +17,8 @@ impl Field {
         match self {
             Self::Center => "Center frequency",
             Self::Rate => "Sample rate",
+            Self::Gain => "RX gain",
+            Self::Agc => "AGC",
             Self::Lna => "LNA gain",
             Self::Vga => "VGA gain",
             Self::Threshold => "Threshold",
@@ -24,6 +28,14 @@ impl Field {
     pub(super) fn value(self, s: Settings) -> f64 {
         match self {
             Self::Center => s.center,
+            Self::Gain => s.gain,
+            Self::Agc => {
+                if s.agc {
+                    1.
+                } else {
+                    0.
+                }
+            }
             Self::Rate => s.rate as f64 / 1e6,
             Self::Lna => s.lna as f64,
             Self::Vga => s.vga as f64,
@@ -35,6 +47,7 @@ impl Field {
         match self {
             Self::Center => format!("{:.3} MHz", s.center),
             Self::Channels => s.channels.to_string(),
+            Self::Agc => if s.agc { "On" } else { "Off" }.to_string(),
             Self::Rate => format!("{} MS/s", self.value(s)),
             _ => format!("{} dB", self.value(s)),
         }
@@ -49,6 +62,10 @@ impl Field {
     }
     pub(super) fn apply(self, s: &mut Settings, n: f64) -> Result<(), &'static str> {
         match self {
+            Self::Gain if n.is_finite() => s.gain = n,
+            Self::Gain => return Err("Enter a gain in dB"),
+            Self::Agc if n == 0. || n == 1. => s.agc = n == 1.,
+            Self::Agc => return Err("AGC: 0 or 1"),
             Self::Rate if (2.0..=20.).contains(&n) => s.rate = (n * 1e6).round() as u32,
             Self::Rate => return Err("Rate: 2 to 20 MS/s"),
             Self::Center if (1.0..=6000.).contains(&n) => s.center = (n * 1000.).round() / 1000.,
@@ -98,7 +115,7 @@ impl Prototype {
             }
             return;
         }
-        let Some((_, text)) = &mut self.editing else {
+        let Some((field, text)) = &mut self.editing else {
             return;
         };
         let key = &event.keystroke;
@@ -118,7 +135,10 @@ impl Prototype {
                 let c = key.key_char.as_deref().unwrap_or(&key.key);
                 if text.len() < 9
                     && c.len() == 1
-                    && (c.as_bytes()[0].is_ascii_digit() || c == "." || c == ",")
+                    && (c.as_bytes()[0].is_ascii_digit()
+                        || (*field == Field::Gain && c == "-" && text.is_empty())
+                        || c == "."
+                        || c == ",")
                 {
                     text.push_str(if c == "," { "." } else { c });
                     self.error = None;
@@ -131,6 +151,7 @@ impl Prototype {
     fn stepper(&self, field: Field, direction: i8, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.mode == Mode::Idle
             && (field != Field::Rate || self.live())
+            && (field != Field::Gain || !self.settings.agc)
             && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
         div()
             .id((if direction < 0 { "less" } else { "more" }, field as usize))
@@ -159,6 +180,7 @@ impl Prototype {
     fn field(&self, field: Field, cx: &mut Context<Self>) -> Div {
         let enabled = self.mode == Mode::Idle
             && (field != Field::Rate || self.live())
+            && (field != Field::Gain || !self.settings.agc)
             && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
         let edit = self.editing.as_ref().filter(|(f, _)| *f == field);
         let value = match edit {
@@ -264,7 +286,12 @@ impl Prototype {
 
     pub(super) fn controls(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let fields = |cx: &mut Context<Self>| {
-            [Field::Lna, Field::Vga, Field::Threshold, Field::Channels].map(|f| self.field(f, cx))
+            let [a, b] = if self.source.as_ref().is_some_and(|s| s.receiver.generic()) {
+                [Field::Gain, Field::Agc]
+            } else {
+                [Field::Lna, Field::Vga]
+            };
+            [a, b, Field::Threshold, Field::Channels].map(|f| self.field(f, cx))
         };
         div()
             .flex()

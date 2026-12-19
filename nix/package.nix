@@ -12,11 +12,13 @@ in rust.buildRustPackage {
     fileset = lib.fileset.unions [ ../Cargo.toml ../Cargo.lock ../src ../tests ];
   };
   cargoLock.lockFile = ../Cargo.lock;
-  nativeBuildInputs = deps.native;
-  buildInputs = deps.libraries;
+  nativeBuildInputs = deps.native ++ [ pkgs.makeWrapper ];
+  buildInputs = deps.libraries ++ deps.soapy;
   # The standard fixup strips paths used only by dlopen.
   postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
     ${pkgs.patchelf}/bin/patchelf --add-rpath '${lib.makeLibraryPath deps.runtime}' "$out/bin/omniband"
+  '' + ''
+    wrapProgram "$out/bin/omniband" --prefix SOAPY_SDR_PLUGIN_PATH : '${deps.pluginPath}'
   '';
   meta.mainProgram = "omniband";
 }

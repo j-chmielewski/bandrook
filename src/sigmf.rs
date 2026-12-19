@@ -22,30 +22,14 @@ pub fn check_space(dir: &Path, bytes: u64) -> Result<()> {
 }
 
 pub fn capture(radio: &Radio, seconds: u32, base: &Path, running: &AtomicBool) -> Result<()> {
-    let mut stream = None;
-    save(radio, seconds, base, |dest| {
-        // Open USB only after checking disk space and output collisions.
-        if stream.is_none() {
-            ensure!(running.load(Ordering::Relaxed), "capture interrupted");
-            let rx = radio.start()?;
-            ensure!(rx.format() == Iq::Cs8, "Capture requires CS8");
-            stream = Some(rx);
-        }
-        ensure!(running.load(Ordering::Relaxed), "capture interrupted");
-        let b = stream
-            .as_mut()
-            .context("missing RX stream")?
-            .read(dest.len(), running)?;
-        ensure!(running.load(Ordering::Relaxed), "capture interrupted");
-        dest[..b.len()].copy_from_slice(b);
-        Ok(b.len())
-    })
+    save(radio, seconds, base, running, || radio.start())
 }
 fn save(
     radio: &Radio,
     seconds: u32,
     base: &Path,
-    mut read: impl FnMut(&mut [u8]) -> Result<usize>,
+    running: &AtomicBool,
+    open: impl FnOnce() -> Result<Box<dyn crate::live::Input>>,
 ) -> Result<()> {
     log::debug!(
         "Starting capture: path={} duration_s={seconds}",
@@ -67,10 +51,18 @@ fn save(
         "capture already exists"
     );
     let samples = u64::from(seconds) * u64::from(radio.sample_rate);
-    let mut remaining = 2 * samples;
-    check_space(dir, remaining + 4096)?;
+    // Check the largest possible stream before opening USB. The actual format
+    // is negotiated by the driver and stays fixed for the entire capture.
+    check_space(
+        dir,
+        samples * if radio.receiver.generic() { 8 } else { 2 } + 4096,
+    )?;
     let mut tmp = NamedTempFile::new_in(dir)?;
-    let mut buf = vec![0; BLOCK];
+    ensure!(running.load(Ordering::Relaxed), "capture interrupted");
+    let mut stream = open()?;
+    let format = stream.format();
+    let width = format.width();
+    let mut remaining = samples * width as u64;
     let mut budget = 0;
     while remaining > 0 {
         // Recheck the reserve as other processes can consume space during a recording.
@@ -79,26 +71,48 @@ fn save(
             budget = 64 * 1024 * 1024;
         }
         let size = remaining.min(BLOCK as u64).min(budget) as usize;
-        let n = read(&mut buf[..size])?;
+        ensure!(running.load(Ordering::Relaxed), "capture interrupted");
+        let block = stream.read(size, running)?;
+        ensure!(running.load(Ordering::Relaxed), "capture interrupted");
+        let n = block.len();
         ensure!(
-            n > 0 && n <= size && n.is_multiple_of(2),
+            n > 0 && n <= size && n.is_multiple_of(width),
             "invalid IQ block"
         );
-        tmp.write_all(&buf[..n])?;
+        tmp.write_all(block)?;
         remaining -= n as u64;
         budget -= n as u64;
     }
-    let doc = json!({
+    drop(stream);
+    let datatype = match format {
+        Iq::Cs8 => "ci8",
+        Iq::Cu8 => "cu8",
+        Iq::Cs16(_) => "ci16_le",
+        Iq::Cf32 => "cf32_le",
+    };
+    let mut doc = json!({
         "global": {
-            "core:datatype": "ci8", "core:sample_rate": radio.sample_rate,
-            "core:version": "1.0.0", "core:hw": "HackRF One", "core:recorder": "omniband",
+            "core:datatype": datatype, "core:sample_rate": radio.sample_rate,
+            "core:version": "1.0.0", "core:hw": radio.receiver.key(), "core:recorder": "omniband",
             "core:extensions": [{"name":"omniband", "version":"1.0.0", "optional":true}],
-            "omniband:sample_count": samples,
-            "omniband:lna_db": radio.lna_gain, "omniband:vga_db": radio.vga_gain
+            "omniband:sample_count": samples
         },
         "captures": [{"core:sample_start":0, "core:frequency":radio.center_hz}],
         "annotations": []
     });
+    let global = &mut doc["global"];
+    if let Iq::Cs16(scale) = format {
+        global["omniband:full_scale"] = json!(scale);
+    }
+    if radio.receiver.generic() {
+        global["omniband:agc"] = json!(radio.gain.agc);
+        if let Some(gain) = radio.gain.gain {
+            global["omniband:requested_gain_db"] = json!(gain);
+        }
+    } else {
+        global["omniband:lna_db"] = json!(radio.lna_gain);
+        global["omniband:vga_db"] = json!(radio.vga_gain);
+    }
     let mut header = NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut header, &doc)?;
     // Publish metadata last so replay never sees a partial data file. Never replace another run.
@@ -137,7 +151,14 @@ impl Replay {
         let format = match g["core:datatype"].as_str() {
             Some("ci8") => Iq::Cs8,
             Some("cu8") => Iq::Cu8,
-            Some("ci16_le") => Iq::Cs16(32768.),
+            Some("ci16_le") => {
+                let scale = g
+                    .get("omniband:full_scale")
+                    .map_or(Some(32768.), Value::as_f64)
+                    .context("Invalid IQ scale")?;
+                ensure!((1.0..=32768.).contains(&scale), "Invalid IQ scale");
+                Iq::Cs16(scale as f32)
+            }
             Some("cf32_le") => Iq::Cf32,
             _ => anyhow::bail!("Expected ci8, cu8, ci16_le or cf32_le"),
         };

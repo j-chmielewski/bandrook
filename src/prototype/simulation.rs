@@ -18,6 +18,8 @@ const COLORS: [u32; 8] = [
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Settings {
+    pub gain: f64,
+    pub agc: bool,
     pub rate: u32,
     pub center: f64,
     pub lna: u16,
@@ -29,6 +31,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            gain: 20.,
+            agc: false,
             rate: 10_000_000,
             center: 145.00,
             lna: 24,

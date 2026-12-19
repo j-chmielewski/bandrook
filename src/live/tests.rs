@@ -144,7 +144,8 @@ fn test_gap_splits_wav_without_rewinding_spectrum_or_recording_time() -> Result<
 fn fixture() -> (Radio, Output) {
     (
         Radio {
-            backend: crate::Backend::Native,
+            receiver: Default::default(),
+            gain: Default::default(),
             center_hz: 145_000_000,
             sample_rate: 10_000_000,
             lna_gain: 24,
