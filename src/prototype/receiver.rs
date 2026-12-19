@@ -54,7 +54,7 @@ impl Source {
         let message = if capture.is_some() {
             "Press Scan to replay from the beginning."
         } else {
-            "Press Scan to open the receiver and save recordings."
+            "Press Inspect to read receiver capabilities without streaming."
         };
         let message = message.to_owned();
         let message = if capture.is_none() {
@@ -85,7 +85,7 @@ impl Source {
     pub fn duration(&self) -> Option<u64> {
         self.capture.as_ref().map(|c| c.samples / u64::from(c.rate))
     }
-    fn start(&mut self, request: Request) -> Result<()> {
+    fn start(&mut self, request: Request, manual_gain: bool) -> Result<()> {
         let receiver = self.receiver.clone();
         let capture = self.capture.clone();
         let kind = if capture.is_some() { "replay" } else { "live" };
@@ -144,12 +144,13 @@ impl Source {
                         let radio = Radio {
                             gain: if receiver.generic() {
                                 crate::soapy::Gain {
-                                    gain: (!settings.agc).then_some(settings.gain),
+                                    gain: (manual_gain && !settings.agc).then_some(settings.gain),
                                     agc: settings.agc,
                                 }
                             } else {
                                 Default::default()
                             },
+                            amp: settings.amp,
                             receiver,
                             center_hz: (settings.center * 1e6).round() as u64,
                             sample_rate: settings.rate,
@@ -195,10 +196,15 @@ impl Prototype {
     pub(super) fn toggle_receiver(&mut self, cx: &mut Context<Self>) {
         match self.mode {
             Mode::Idle => {
-                if !self.commit_input() {
+                if self.needs_inspection() {
+                    self.inspect(cx);
+                    return;
+                }
+                if self.devices.busy() || !self.commit_input() {
                     cx.notify();
                     return;
                 }
+                self.devices.expanded = false;
                 self.session += 1;
                 self.elapsed = 0;
                 self.activity = Default::default();
@@ -209,11 +215,17 @@ impl Prototype {
                     cx.drop_image(old.waterfall, None);
                 }
                 let source = self.source.as_mut().unwrap();
-                match source.start(Request {
-                    session: self.session,
-                    millis: 0,
-                    config: self.settings,
-                }) {
+                match source.start(
+                    Request {
+                        session: self.session,
+                        millis: 0,
+                        config: self.settings,
+                    },
+                    self.devices
+                        .limits
+                        .as_ref()
+                        .is_some_and(|l| l.manual_gain()),
+                ) {
                     Ok(()) => self.mode = Mode::Starting,
                     Err(e) => {
                         log::error!("Starting receiver worker: {e:#}");
@@ -290,6 +302,7 @@ impl Prototype {
                 }
                 Err(e) => {
                     log::error!("Session failed: {e:#}");
+                    self.devices.limits = None;
                     source.failed = true;
                     source.message = format!("Session failed: {e:#}");
                 }

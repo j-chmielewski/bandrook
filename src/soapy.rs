@@ -5,14 +5,15 @@ use num_complex::Complex;
 use soapysdr::{Device, Direction::Rx, ErrorCode, Format, Range, RxStream, StreamSample};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(clap::Args, Default, Clone, PartialEq, Eq)]
+#[derive(clap::Args, Default, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "gui", derive(serde::Serialize, serde::Deserialize))]
 pub struct Selector {
     /// Soapy driver key, e.g. hackrf or rtlsdr. Never searches all drivers.
     #[arg(long)]
-    driver: Option<String>,
+    pub(crate) driver: Option<String>,
     /// Select a receiver within that driver.
     #[arg(long)]
-    serial: Option<String>,
+    pub(crate) serial: Option<String>,
 }
 #[derive(clap::Args, Default, PartialEq)]
 pub struct Gain {
@@ -40,12 +41,14 @@ impl Selector {
             "Invalid driver key"
         );
         ensure!(
-            self.serial.as_ref().is_none_or(|s| !s.trim().is_empty()),
+            self.serial
+                .as_ref()
+                .is_none_or(|s| !s.trim().is_empty() && !s.contains('\0')),
             "Missing serial number"
         );
         Ok(())
     }
-    fn open(&self) -> Result<Device> {
+    pub(crate) fn open(&self) -> Result<Device> {
         self.validate()?;
         let mut args = soapysdr::Args::new();
         args.set("driver", self.key());
@@ -165,7 +168,11 @@ pub fn open(radio: &Radio) -> Result<Box<dyn Input>> {
         "Expected native HackRF CS8"
     );
     let gains = device.list_gains(Rx, 0)?;
-    let profile = [("AMP", 0), ("LNA", radio.lna_gain), ("VGA", radio.vga_gain)];
+    let profile = [
+        ("AMP", if radio.amp { 14 } else { 0 }),
+        ("LNA", radio.lna_gain),
+        ("VGA", radio.vga_gain),
+    ];
     for (name, _) in profile {
         ensure!(
             gains.iter().any(|g| g == name),

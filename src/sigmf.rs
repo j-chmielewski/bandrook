@@ -110,6 +110,7 @@ fn save(
             global["omniband:requested_gain_db"] = json!(gain);
         }
     } else {
+        global["omniband:amp"] = json!(radio.amp);
         global["omniband:lna_db"] = json!(radio.lna_gain);
         global["omniband:vga_db"] = json!(radio.vga_gain);
     }

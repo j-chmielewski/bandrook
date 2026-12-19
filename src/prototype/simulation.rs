@@ -20,6 +20,7 @@ const COLORS: [u32; 8] = [
 pub struct Settings {
     pub gain: f64,
     pub agc: bool,
+    pub amp: bool,
     pub rate: u32,
     pub center: f64,
     pub lna: u16,
@@ -33,6 +34,7 @@ impl Default for Settings {
         Self {
             gain: 20.,
             agc: false,
+            amp: false,
             rate: 10_000_000,
             center: 145.00,
             lna: 24,

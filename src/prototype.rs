@@ -1,6 +1,9 @@
 //! GPUI presentation for live reception, SigMF replay and synthetic previews.
 mod audio;
 mod controls;
+mod devices;
+mod limits;
+pub(crate) use devices::query;
 mod receiver;
 mod simulation;
 mod spectrum;
@@ -134,6 +137,7 @@ enum Mode {
 }
 
 struct Prototype {
+    devices: devices::Picker,
     source: Option<receiver::Source>,
     player: audio::Player,
     closing: bool,
@@ -165,6 +169,7 @@ impl Prototype {
             weak.update(cx, |view, cx| view.close(cx)).unwrap_or(true)
         });
         let mut view = Self {
+            devices: Default::default(),
             focus,
             mode: Mode::Idle,
             since: Instant::now(),
@@ -272,6 +277,7 @@ impl Prototype {
             cx.quit();
             return;
         }
+        self.poll_devices(cx);
         if self.player.poll() {
             cx.notify();
         }
@@ -320,7 +326,7 @@ impl Prototype {
         }
     }
 
-    fn header(&self) -> Div {
+    fn header(&self, cx: &mut Context<Self>) -> Div {
         row()
             .h(px(48.))
             .flex_shrink_0()
@@ -344,27 +350,16 @@ impl Prototype {
                     .font_weight(FontWeight::BOLD)
                     .child("Omniband"),
             )
-            .child(
-                div()
-                    .rounded(px(4.))
-                    .px_2()
-                    .py(px(2.))
-                    .bg(rgb(0x343550))
-                    .text_color(rgb(0xb9bfff))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.live() {
-                        "SOAPY SDR"
-                    } else if self.replay() {
-                        "REPLAY"
-                    } else {
-                        "SYNTHETIC"
-                    }),
-            )
+            .when(self.live(), |d| d.child(self.device_buttons(cx)))
+            .when(!self.live(), |d| {
+                d.child(label(if self.replay() { "REPLAY" } else { "SYNTHETIC" }))
+            })
             .child(div().flex_1())
             .child(label(if self.live() {
-                if self.mode == Mode::Idle {
-                    "Receiver idle  ·  USB closed"
+                if self.devices.busy() {
+                    "Querying devices…"
+                } else if self.mode == Mode::Idle {
+                    "Receiver idle"
                 } else {
                     "Receiver  /  RX only"
                 }
@@ -455,7 +450,10 @@ impl Render for Prototype {
             .text_size(px(13.))
             .text_color(rgb(TEXT))
             .on_key_down(cx.listener(Self::key))
-            .child(self.header())
+            .child(self.header(cx))
+            .when(self.live() && self.devices.expanded, |d| {
+                d.child(self.device_list(cx))
+            })
             .child(self.controls(compact, cx))
             .child(self.spectrum(width, height, cx))
             .child(self.status())

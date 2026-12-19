@@ -6,6 +6,7 @@ pub(super) enum Field {
     Rate,
     Gain,
     Agc,
+    Amp,
     Lna,
     Vga,
     Threshold,
@@ -19,6 +20,7 @@ impl Field {
             Self::Rate => "Sample rate",
             Self::Gain => "RX gain",
             Self::Agc => "AGC",
+            Self::Amp => "RF amp",
             Self::Lna => "LNA gain",
             Self::Vga => "VGA gain",
             Self::Threshold => "Threshold",
@@ -29,6 +31,7 @@ impl Field {
         match self {
             Self::Center => s.center,
             Self::Gain => s.gain,
+            Self::Amp => u8::from(s.amp) as f64,
             Self::Agc => {
                 if s.agc {
                     1.
@@ -45,14 +48,17 @@ impl Field {
     }
     fn display(self, s: Settings) -> String {
         match self {
+            Self::Center if (s.center * 1000.).fract().abs() > 1e-7 => {
+                format!("{:.6} MHz", s.center)
+            }
             Self::Center => format!("{:.3} MHz", s.center),
             Self::Channels => s.channels.to_string(),
-            Self::Agc => if s.agc { "On" } else { "Off" }.to_string(),
+            Self::Agc | Self::Amp => if self.value(s) == 1. { "On" } else { "Off" }.to_string(),
             Self::Rate => format!("{} MS/s", self.value(s)),
             _ => format!("{} dB", self.value(s)),
         }
     }
-    fn step(self) -> f64 {
+    pub(super) fn step(self) -> f64 {
         match self {
             Self::Center => 0.025,
             Self::Lna => 8.,
@@ -64,11 +70,13 @@ impl Field {
         match self {
             Self::Gain if n.is_finite() => s.gain = n,
             Self::Gain => return Err("Enter a gain in dB"),
+            Self::Amp if n == 0. || n == 1. => s.amp = n == 1.,
+            Self::Amp => return Err("RF amp: 0 or 1"),
             Self::Agc if n == 0. || n == 1. => s.agc = n == 1.,
             Self::Agc => return Err("AGC: 0 or 1"),
             Self::Rate if (2.0..=20.).contains(&n) => s.rate = (n * 1e6).round() as u32,
             Self::Rate => return Err("Rate: 2 to 20 MS/s"),
-            Self::Center if (1.0..=6000.).contains(&n) => s.center = (n * 1000.).round() / 1000.,
+            Self::Center if (1.0..=6000.).contains(&n) => s.center = (n * 1e6).round() / 1e6,
             Self::Lna if (0.0..=40.).contains(&n) && n % 8. == 0. => s.lna = n as u16,
             Self::Vga if (0.0..=62.).contains(&n) && n % 2. == 0. => s.vga = n as u16,
             Self::Threshold if n > 0. && (n as f32).is_finite() => s.threshold = n,
@@ -86,13 +94,26 @@ impl Field {
 }
 
 impl Prototype {
+    fn apply_value(&mut self, field: Field, value: f64) -> Result<(), &'static str> {
+        let mut candidate = self.settings;
+        field.apply(&mut candidate, value)?;
+        if self
+            .devices
+            .limits
+            .as_ref()
+            .is_some_and(|caps| !caps.valid(field, candidate))
+        {
+            return Err("Unsupported receiver value. Use the step buttons.");
+        }
+        self.settings = candidate;
+        Ok(())
+    }
     pub(super) fn commit_input(&mut self) -> bool {
         let Some((field, text)) = &self.editing else {
             return true;
         };
         if !text.is_empty() {
-            if let Err(message) = field.apply(&mut self.settings, text.parse().unwrap_or(f64::NAN))
-            {
+            if let Err(message) = self.apply_value(*field, text.parse().unwrap_or(f64::NAN)) {
                 self.error = Some(message);
                 return false;
             }
@@ -150,6 +171,8 @@ impl Prototype {
 
     fn stepper(&self, field: Field, direction: i8, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.mode == Mode::Idle
+            && !self.devices.busy()
+            && (!self.needs_inspection() || matches!(field, Field::Threshold | Field::Channels))
             && (field != Field::Rate || self.live())
             && (field != Field::Gain || !self.settings.agc)
             && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
@@ -166,8 +189,14 @@ impl Prototype {
                     .hover(|s| s.bg(rgb(EDGE)).text_color(rgb(TEXT)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.editing = None;
-                        let n = field.value(view.settings) + field.step() * f64::from(direction);
-                        if field.apply(&mut view.settings, n).is_ok() {
+                        let dir = f64::from(direction);
+                        let n = view
+                            .devices
+                            .limits
+                            .as_ref()
+                            .and_then(|caps| caps.next(field, view.settings, dir))
+                            .unwrap_or_else(|| field.value(view.settings) + field.step() * dir);
+                        if view.apply_value(field, n).is_ok() {
                             view.request();
                         }
                         view.error = None;
@@ -179,6 +208,8 @@ impl Prototype {
 
     fn field(&self, field: Field, cx: &mut Context<Self>) -> Div {
         let enabled = self.mode == Mode::Idle
+            && !self.devices.busy()
+            && (!self.needs_inspection() || matches!(field, Field::Threshold | Field::Channels))
             && (field != Field::Rate || self.live())
             && (field != Field::Gain || !self.settings.agc)
             && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
@@ -251,6 +282,8 @@ impl Prototype {
 
     fn scan_button(&self, cx: &mut Context<Self>) -> Div {
         let (name, color) = match self.mode {
+            Mode::Idle if self.devices.busy() => ("Waiting…", EDGE),
+            Mode::Idle if self.needs_inspection() => ("Inspect", ACCENT),
             Mode::Idle => ("Scan", ACCENT),
             Mode::Scanning => ("Stop", 0xc83e4a),
             Mode::Starting if self.source.is_some() => ("Stop", 0xc83e4a),
@@ -264,11 +297,11 @@ impl Prototype {
                 .gap_2()
                 .h(px(36.))
                 .rounded_md()
-                .bg(rgb(color))
+                .bg(rgb(if self.devices.busy() { EDGE } else { color }))
                 .text_color(rgb(0xffffff))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(
-                    matches!(self.mode, Mode::Idle | Mode::Scanning)
+                    !self.devices.busy() && matches!(self.mode, Mode::Idle | Mode::Scanning)
                         || (self.mode == Mode::Starting && self.source.is_some()),
                     |d| {
                         d.cursor_pointer()
@@ -276,7 +309,9 @@ impl Prototype {
                             .on_click(cx.listener(|view, _, _, cx| view.toggle(cx)))
                     },
                 )
-                .when(self.mode == Mode::Idle, |d| d.child("▶"))
+                .when(self.mode == Mode::Idle && !self.needs_inspection(), |d| {
+                    d.child("▶")
+                })
                 .when(self.mode == Mode::Scanning, |d| {
                     d.child(div().size(px(10.)).rounded(px(2.)).bg(rgb(TEXT)))
                 })
@@ -286,12 +321,26 @@ impl Prototype {
 
     pub(super) fn controls(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let fields = |cx: &mut Context<Self>| {
-            let [a, b] = if self.source.as_ref().is_some_and(|s| s.receiver.generic()) {
-                [Field::Gain, Field::Agc]
+            let mut fields = Vec::new();
+            let caps = self.devices.limits.as_ref();
+            if self.source.as_ref().is_some_and(|s| s.receiver.generic()) {
+                if caps.is_none_or(|c| c.manual_gain()) {
+                    fields.push(Field::Gain);
+                }
+                if caps.is_some_and(|c| c.agc) {
+                    fields.push(Field::Agc);
+                }
             } else {
-                [Field::Lna, Field::Vga]
-            };
-            [a, b, Field::Threshold, Field::Channels].map(|f| self.field(f, cx))
+                fields.extend([Field::Lna, Field::Vga]);
+                if caps.is_some_and(|c| c.amp) {
+                    fields.push(Field::Amp);
+                }
+            }
+            fields.extend([Field::Threshold, Field::Channels]);
+            fields
+                .into_iter()
+                .map(|f| self.field(f, cx))
+                .collect::<Vec<_>>()
         };
         div()
             .flex()

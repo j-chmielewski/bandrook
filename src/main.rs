@@ -29,6 +29,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    #[cfg(feature = "gui")]
+    #[command(hide = true)]
+    ReceiverQuery { request: String },
     /// Open the desktop receiver. Only Scan in live mode opens a receiver.
     Gui {
         /// Replay a SigMF capture at real time and save a new session.
@@ -80,6 +83,9 @@ struct Radio {
     center_hz: u64,
     #[arg(long, default_value = "8000000", value_parser = clap::value_parser!(u32).range(2_000_000..=20_000_000))]
     sample_rate: u32,
+    /// Enable the HackRF RX amplifier. Off by default.
+    #[arg(long)]
+    amp: bool,
     /// IF gain in dB, in steps of 8.
     #[arg(long, default_value = "16", value_parser = clap::value_parser!(u16).range(0..=40))]
     lna_gain: u16,
@@ -132,6 +138,10 @@ const BLOCK: usize = 131072;
 impl Radio {
     fn start(&self) -> Result<Box<dyn live::Input>> {
         self.receiver.validate()?;
+        ensure!(
+            !self.amp || !self.receiver.generic(),
+            "--amp requires HackRF"
+        );
         ensure!(
             self.receiver.generic() || self.gain == soapy::Gain::default(),
             "HackRF uses --lna-gain and --vga-gain"
@@ -204,6 +214,8 @@ fn run(command: Command) -> Result<()> {
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
     match command {
+        #[cfg(feature = "gui")]
+        Command::ReceiverQuery { request } => prototype::query(&request),
         Command::Gui { .. } => {
             unreachable!("GUI runs on the main thread without the radio dispatcher")
         }

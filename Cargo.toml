@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
 soapysdr = "0.5.1"
 bytemuck = "1"
 num-complex = { version = "0.4", features = ["bytemuck"] }
@@ -29,7 +30,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [features]
 default = ["gui"]
-gui = ["dep:cpal", "dep:crossbeam-queue", "dep:gpui", "dep:gpui_platform", "dep:image"]
+gui = ["dep:serde", "dep:cpal", "dep:crossbeam-queue", "dep:gpui", "dep:gpui_platform", "dep:image"]
 
 [target.'cfg(windows)'.dependencies]
 same-file = "1"

@@ -146,6 +146,7 @@ fn fixture() -> (Radio, Output) {
         Radio {
             receiver: Default::default(),
             gain: Default::default(),
+            amp: false,
             center_hz: 145_000_000,
             sample_rate: 10_000_000,
             lna_gain: 24,
