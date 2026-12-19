@@ -1,5 +1,5 @@
 {
-  description = "Omniband desktop SDR receiver";
+  description = "Bandrook desktop SDR receiver";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   inputs.rust-overlay = {
     url = "github:oxalica/rust-overlay";
@@ -12,10 +12,10 @@
       packages = nixpkgs.lib.genAttrs systems (system:
         let
           pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
-          omniband = import ./nix/package.nix { inherit pkgs; };
+          bandrook = import ./nix/package.nix { inherit pkgs; };
         in {
-          inherit omniband;
-          default = omniband;
+          inherit bandrook;
+          default = bandrook;
         });
     };
 }

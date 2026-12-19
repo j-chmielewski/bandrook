@@ -5,11 +5,11 @@ let deps = import ./nix/dependencies.nix { inherit pkgs; }; in
   packages = deps.native ++ deps.libraries ++ deps.soapy;
   env.NIX_LDFLAGS = deps.ldflags;
   env.SOAPY_SDR_PLUGIN_PATH = deps.pluginPath;
-  scripts.omniband-gui.exec = ''
+  scripts.bandrook-gui.exec = ''
     set -e
     cd "$DEVENV_ROOT"
     disk-check
-    exec cargo run --config profile.dev.package.omniband.opt-level=3 --config profile.dev.package.rustfft.opt-level=3 --locked --features gui -- gui "$@"
+    exec cargo run --config profile.dev.package.bandrook.opt-level=3 --config profile.dev.package.rustfft.opt-level=3 --locked --features gui -- gui "$@"
   '';
 
   scripts.disk-check.exec = ''

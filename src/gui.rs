@@ -14,10 +14,7 @@ mod transmissions;
 use controls::Field;
 use gpui::{prelude::*, *};
 use simulation::{Request, Settings, Snapshot};
-use std::{
-    sync::mpsc::{Receiver, SyncSender},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use transmissions::Clip;
 
 const BG: u32 = 0x1e1f22;
@@ -72,6 +69,13 @@ pub fn run(
             return std::process::ExitCode::FAILURE;
         }
     };
+    let preview = match synthetic.then(simulation::worker).transpose() {
+        Ok(worker) => worker,
+        Err(e) => {
+            log::error!("Starting synthetic spectrum worker: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let startup_error = failed.clone();
     gpui_platform::application().run(move |cx| {
@@ -90,25 +94,27 @@ pub fn run(
                 titlebar: Some(TitlebarOptions {
                     title: Some(
                         if source.as_ref().is_some_and(|s| s.capture.is_none()) {
-                            "Omniband · Receiver"
+                            "Bandrook · Receiver"
                         } else if source.is_some() {
-                            "Omniband · SigMF replay"
+                            "Bandrook · SigMF replay"
                         } else {
-                            "Omniband · Synthetic preview"
+                            "Bandrook · Synthetic preview"
                         }
                         .into(),
                     ),
                     ..Default::default()
                 }),
-                app_id: Some("omniband".into()),
+                app_id: Some("bandrook".into()),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Prototype::new(window, cx, source, preferences)),
+            move |window, cx| {
+                cx.new(|cx| MainWindow::new(window, cx, source, preferences, preview))
+            },
         );
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
                 startup_error.set(true);
-                log::error!("Opening Omniband: {error:#}");
+                log::error!("Opening Bandrook: {error:#}");
                 cx.update(|cx| cx.quit());
             } else {
                 log::info!("Opened GPUI window, receiver idle");
@@ -127,15 +133,18 @@ pub fn run(
 fn row() -> Div {
     div().flex().items_center()
 }
+
 fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .text_color(rgb(MUTED))
         .child(text.into())
 }
+
 fn dot(color: u32) -> Div {
     div().size(px(8.)).rounded_full().bg(rgb(color))
 }
+
 fn clock(seconds: u64) -> String {
     format!(
         "{:02}:{:02}:{:02}",
@@ -153,7 +162,7 @@ enum Mode {
     Stopping,
 }
 
-struct Prototype {
+struct MainWindow {
     preferences: Preferences,
     devices: devices::Picker,
     source: Option<receiver::Source>,
@@ -167,7 +176,7 @@ struct Prototype {
     settings: Settings,
     editing: Option<(Field, String)>,
     error: Option<&'static str>,
-    synthetic: Option<(SyncSender<Request>, Receiver<Snapshot>)>,
+    synthetic: Option<simulation::Worker>,
     snapshot: Option<Snapshot>,
     cursor: Option<f32>,
     activity: transmissions::Activity,
@@ -178,12 +187,13 @@ struct Prototype {
     classifying_until: u64,
 }
 
-impl Prototype {
+impl MainWindow {
     fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         source: Option<receiver::Source>,
         preferences: Preferences,
+        synthetic: Option<simulation::Worker>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -211,7 +221,7 @@ impl Prototype {
             preferences,
             editing: None,
             error: None,
-            synthetic: source.is_none().then(simulation::worker),
+            synthetic,
             source,
             player: Default::default(),
             closing: false,
@@ -245,9 +255,11 @@ impl Prototype {
     fn live(&self) -> bool {
         self.source.as_ref().is_some_and(|s| s.capture.is_none())
     }
+
     fn replay(&self) -> bool {
         self.source.as_ref().is_some_and(|s| s.capture.is_some())
     }
+
     fn close(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_preferences();
         self.player.stop();
@@ -258,6 +270,7 @@ impl Prototype {
         self.toggle_receiver(cx);
         false
     }
+
     fn request(&self) {
         let Some((requests, _)) = &self.synthetic else {
             return;
@@ -338,7 +351,9 @@ impl Prototype {
             }
             _ => {}
         }
-        if let Ok(frame) = self.synthetic.as_ref().unwrap().1.try_recv() {
+        if let Some((_, frames)) = &self.synthetic
+            && let Ok(frame) = frames.try_recv()
+        {
             if frame.request.session != self.session || frame.request.config != self.settings {
                 self.request();
                 return;
@@ -346,6 +361,7 @@ impl Prototype {
             if self.mode == Mode::Scanning {
                 self.track_clips(&frame.markers, frame.request.millis);
             }
+
             // Release old GPU atlas entries when a waterfall frame is replaced.
             if let Some(old) = self.snapshot.take()
                 && old.waterfall.id != frame.waterfall.id
@@ -379,7 +395,7 @@ impl Prototype {
                 div()
                     .text_size(px(18.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Omniband"),
+                    .child("Bandrook"),
             )
             .when(self.live(), |d| d.child(self.device_buttons(cx)))
             .when(!self.live(), |d| {
@@ -397,7 +413,7 @@ impl Prototype {
             } else if self.replay() {
                 "SigMF   /   1× · No radio"
             } else {
-                "Prototype   /   No radio · No files"
+                "Synthetic   /   No radio · No files"
             }))
     }
 
@@ -461,7 +477,7 @@ impl Prototype {
     }
 }
 
-impl Render for Prototype {
+impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
@@ -470,6 +486,7 @@ impl Render for Prototype {
                 .resize(width as u32, f32::from(viewport.height) as u32);
         }
         let compact = width < 1100.;
+
         // Reserve room for status, tabs and three rows before growing the plots.
         let available = f32::from(viewport.height);
         let reserve = if compact { 434. } else { 367. };

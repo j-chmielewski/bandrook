@@ -55,7 +55,7 @@ fn trace(values: Vec<f32>) -> impl IntoElement {
     .size_full()
 }
 
-impl Prototype {
+impl MainWindow {
     pub(super) fn spectrum(
         &self,
         width: f32,

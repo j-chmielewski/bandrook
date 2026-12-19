@@ -111,6 +111,7 @@ fn test_worker_publishes_before_shutdown_and_retracts_four_repeats() -> Result<(
         } else {
             assert!(withdrawn.is_empty());
         }
+
         // Observe each snapshot while the sender is still open. Closing it here
         // would let the final archive pass mask a missed live notification.
         let deadline = Instant::now() + Duration::from_secs(5);

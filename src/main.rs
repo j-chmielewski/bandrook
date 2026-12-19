@@ -1,7 +1,7 @@
+#[cfg(feature = "gui")]
+mod gui;
 mod iq;
 mod live;
-#[cfg(feature = "gui")]
-mod prototype;
 mod resample;
 mod scanner;
 mod session;
@@ -27,12 +27,14 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+
 #[derive(Subcommand)]
 enum Command {
     #[cfg(feature = "gui")]
     #[command(hide = true)]
     ReceiverQuery { request: String },
-    /// Open the desktop receiver. Only Scan in live mode opens a receiver.
+
+    /// Open the desktop receiver. Use Inspect to check the receiver before Scan.
     Gui {
         /// Replay a SigMF capture at real time and save a new session.
         #[arg(long)]
@@ -46,13 +48,16 @@ enum Command {
         #[command(flatten)]
         receiver: Receiver,
     },
+
     /// Open one explicitly selected Soapy device and print RX capabilities without streaming.
     Probe {
         #[command(flatten)]
         device: soapy::Selector,
     },
+
     /// Rank a completed 19531 Hz WAV session without opening USB.
     Review { session: PathBuf },
+
     /// Scan live IQ for active narrowband channels.
     Scan {
         #[command(flatten)]
@@ -60,6 +65,7 @@ enum Command {
         #[command(flatten)]
         output: Output,
     },
+
     /// Save a bounded recording as a SigMF pair. Supply a path without a suffix.
     Capture {
         #[command(flatten)]
@@ -69,13 +75,15 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Process a local Omniband .sigmf-meta file without opening a radio.
+
+    /// Process a local Bandrook .sigmf-meta file without opening a radio.
     Replay {
         input: PathBuf,
         #[command(flatten)]
         output: Output,
     },
 }
+
 #[derive(Args)]
 struct Radio {
     #[command(flatten)]
@@ -96,6 +104,7 @@ struct Radio {
     #[arg(long, default_value = "16", value_parser = clap::value_parser!(u16).range(0..=62))]
     vga_gain: u16,
 }
+
 #[derive(Args)]
 struct Output {
     #[arg(skip)]
@@ -114,6 +123,7 @@ struct Output {
     #[arg(long, default_value = "4", value_parser = clap::value_parser!(u32).range(1..=32))]
     max_channels: u32,
 }
+
 impl Output {
     fn scanner(self, center: u64, rate: u32, default_dir: &str) -> Result<Scanner> {
         ensure!(
@@ -137,7 +147,9 @@ impl Output {
         Ok(scanner)
     }
 }
+
 const BLOCK: usize = 131072;
+
 impl Radio {
     fn start(&self) -> Result<Box<dyn live::Input>> {
         self.receiver.validate()?;
@@ -157,6 +169,7 @@ impl Radio {
         soapy::open(self)
     }
 }
+
 fn main() -> ExitCode {
     // Preserve the original live CLI when tuning flags precede any subcommand.
     let mut args: Vec<_> = std::env::args_os().collect();
@@ -189,15 +202,15 @@ fn main() -> ExitCode {
         #[cfg(feature = "gui")]
         {
             env_logger::Builder::from_env(
-                env_logger::Env::default().default_filter_or("warn,omniband=info"),
+                env_logger::Env::default().default_filter_or("warn,bandrook=info"),
             )
             .init();
-            return prototype::run(replay, synthetic, receiver, recordings_dir);
+            return gui::run(replay, synthetic, receiver, recordings_dir);
         }
         #[cfg(not(feature = "gui"))]
         {
             let _ = (replay, synthetic, receiver, recordings_dir);
-            eprintln!("Build with --features gui or run omniband-gui in devenv.");
+            eprintln!("Build with --features gui or run bandrook-gui in devenv.");
             return ExitCode::FAILURE;
         }
     }
@@ -213,13 +226,14 @@ fn main() -> ExitCode {
         }
     }
 }
+
 fn run(command: Command) -> Result<()> {
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
     match command {
         #[cfg(feature = "gui")]
-        Command::ReceiverQuery { request } => prototype::query(&request),
+        Command::ReceiverQuery { request } => gui::query(&request),
         Command::Gui { .. } => {
             unreachable!("GUI runs on the main thread without the radio dispatcher")
         }
@@ -247,6 +261,7 @@ fn run(command: Command) -> Result<()> {
         }),
     }
 }
+
 fn live_session(radio: Radio, output: Output, running: &AtomicBool) -> Result<()> {
     session::run(output, |out| {
         live::scan(radio, out, running, None)

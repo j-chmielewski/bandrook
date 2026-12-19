@@ -16,12 +16,14 @@ pub(super) struct Limits {
     pub agc: bool,
     pub amp: bool,
 }
+
 #[derive(Serialize, Deserialize)]
 struct Band {
     lo: f64,
     hi: f64,
     step: f64,
 }
+
 impl Band {
     fn clip(r: Range, min: f64, max: f64, unit: f64) -> Option<Self> {
         let mut lo = r.minimum.max(min);
@@ -38,6 +40,7 @@ impl Band {
                 step: r.step / unit,
             })
     }
+
     fn nearest(&self, x: f64) -> f64 {
         let x = x.clamp(self.lo, self.hi);
         if self.step == 0. {
@@ -47,6 +50,7 @@ impl Band {
         }
     }
 }
+
 impl Limits {
     pub fn inspect(selector: &Selector) -> Result<Self> {
         let device = selector.open()?;
@@ -89,9 +93,11 @@ impl Limits {
         }
         Ok(caps)
     }
+
     pub fn manual_gain(&self) -> bool {
         !self.gain.is_empty()
     }
+
     fn ranges(&self, field: Field) -> &[Band] {
         match field {
             Field::Rate => &self.rates,
@@ -102,11 +108,13 @@ impl Limits {
             _ => &[],
         }
     }
+
     pub fn valid(&self, field: Field, s: Settings) -> bool {
         let ranges = self.ranges(field);
         let x = field.value(s);
         ranges.is_empty() || ranges.iter().any(|b| (x - b.nearest(x)).abs() < 1e-9)
     }
+
     pub fn adapt(&self, s: &mut Settings) -> Result<()> {
         s.agc &= self.agc;
         s.amp = false;
@@ -133,6 +141,7 @@ impl Limits {
         }
         Ok(())
     }
+
     pub fn next(&self, field: Field, s: Settings, direction: f64) -> Option<f64> {
         let x = field.value(s);
         self.ranges(field)
@@ -149,5 +158,6 @@ impl Limits {
             .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
     }
 }
+
 #[cfg(test)]
 mod tests;

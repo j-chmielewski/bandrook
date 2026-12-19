@@ -7,6 +7,7 @@ struct Fake<'a> {
     left: usize,
     stop: Option<&'a AtomicBool>,
 }
+
 impl Input for Fake<'_> {
     fn read(&mut self, _: usize, _: &AtomicBool) -> Result<&[u8]> {
         ensure!(self.left > 0, "mock disconnect");
@@ -19,6 +20,7 @@ impl Input for Fake<'_> {
         Ok(&self.block)
     }
 }
+
 fn tone() -> Vec<u8> {
     [8, 0, 0, 8, 248, 0, 0, 248].repeat(BLOCK / 8)
 }

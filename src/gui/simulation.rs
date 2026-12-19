@@ -63,7 +63,9 @@ pub struct Snapshot {
 }
 
 // A single request in flight keeps a slow renderer from queuing stale frames.
-pub fn worker() -> (SyncSender<Request>, Receiver<Snapshot>) {
+pub type Worker = (SyncSender<Request>, Receiver<Snapshot>);
+
+pub fn worker() -> std::io::Result<Worker> {
     let (send, requests) = sync_channel::<Request>(1);
     let (results, receive) = sync_channel(1);
     thread::Builder::new()
@@ -89,9 +91,8 @@ pub fn worker() -> (SyncSender<Request>, Receiver<Snapshot>) {
                     break;
                 }
             }
-        })
-        .expect("start prototype visualization worker");
-    (send, receive)
+        })?;
+    Ok((send, receive))
 }
 
 fn color(level: usize) -> [u8; 4] {
@@ -99,6 +100,7 @@ fn color(level: usize) -> [u8; 4] {
     let index = (pos as usize).min(6);
     let a = COLORS[index].to_le_bytes();
     let b = COLORS[index + 1].to_le_bytes();
+
     // GPUI's image atlas takes BGRA bytes even though image names the buffer RGBA.
     let channel =
         |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * (pos - index as f32)) as u8;
@@ -199,8 +201,8 @@ impl History {
                     *pixel = self.palette[((level - 0.055) * 298.).clamp(0., 255.) as usize];
                 }
             }
-            let buffer =
-                RgbaImage::from_raw(WIDTH as u32, ROWS as u32, self.pixels.clone()).unwrap();
+            let buffer = RgbaImage::from_raw(WIDTH as u32, ROWS as u32, self.pixels.clone())
+                .expect("fixed-size BGRA buffer");
             self.image = Some(Arc::new(RenderImage::new([Frame::new(buffer)])));
             self.last = row;
             self.config = Some(key);
@@ -210,7 +212,11 @@ impl History {
             request,
             levels,
             markers,
-            waterfall: self.image.as_ref().unwrap().clone(),
+            waterfall: self
+                .image
+                .as_ref()
+                .expect("first frame initializes the waterfall")
+                .clone(),
         }
     }
 }
@@ -253,8 +259,8 @@ pub(super) fn display(
             }
             peak.fill(0.);
             history.last = row;
-            let buffer =
-                RgbaImage::from_raw(WIDTH as u32, ROWS as u32, history.pixels.clone()).unwrap();
+            let buffer = RgbaImage::from_raw(WIDTH as u32, ROWS as u32, history.pixels.clone())
+                .expect("fixed-size BGRA buffer");
             history.image = Some(Arc::new(RenderImage::new([Frame::new(buffer)])));
         }
         request.millis = frame.millis;
@@ -262,8 +268,13 @@ pub(super) fn display(
             request,
             levels: frame.levels,
             markers: frame.markers,
-            waterfall: history.image.as_ref().unwrap().clone(),
+            waterfall: history
+                .image
+                .as_ref()
+                .expect("first frame initializes the waterfall")
+                .clone(),
         };
+
         // Keep only the newest frame while a window is hidden or slow to paint.
         if let Ok(mut slot) = output.try_lock() {
             *slot = Some(snapshot);

@@ -18,6 +18,7 @@ pub(super) struct Activity {
     pub classifying: bool,
     pub failed: bool,
 }
+
 impl Activity {
     pub fn apply(&mut self, clips: &mut Vec<Clip>, event: Event) {
         match event {
@@ -31,6 +32,7 @@ impl Activity {
                 seconds,
             } => {
                 self.recording = self.recording.saturating_sub(1);
+
                 // Channels can close out of order. Keep the latest start at the top.
                 let index = clips.partition_point(|c| c.id > id);
                 clips.insert(
@@ -100,7 +102,7 @@ fn columns() -> Div {
     row().px(px(PAD)).gap_4().flex_shrink_0()
 }
 
-impl Prototype {
+impl MainWindow {
     pub(super) fn preview_clips(&mut self) {
         let offsets = [-3.30, 2.025, 2.1, -1.15, 2.725, -3.175, 1.55];
         for id in 0..14 {

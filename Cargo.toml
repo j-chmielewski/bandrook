@@ -1,7 +1,11 @@
 [package]
-name = "omniband"
+name = "bandrook"
 version = "0.1.0"
 edition = "2024"
+description = "Wideband SDR receiver for simultaneous narrowband FM recording"
+license = "MIT"
+repository = "https://github.com/j-chmielewski/bandrook"
+include = ["src/**", "tests/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "DEPENDENCIES.md"]
 
 [dependencies]
 dirs = { version = "6", optional = true }

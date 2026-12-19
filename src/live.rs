@@ -18,16 +18,20 @@ pub trait Input {
     fn format(&self) -> Iq {
         Iq::Cs8
     }
+
     fn read(&mut self, limit: usize, running: &AtomicBool) -> Result<&[u8]>;
 }
+
 impl Input for Box<dyn Input> {
     fn format(&self) -> Iq {
         (**self).format()
     }
+
     fn read(&mut self, limit: usize, running: &AtomicBool) -> Result<&[u8]> {
         (**self).read(limit, running)
     }
 }
+
 pub fn scan(
     radio: Radio,
     output: Output,
@@ -58,8 +62,10 @@ fn receive<I: Input>(
     let events = output.events.clone();
     let mut scanner = output.scanner(radio.center_hz, radio.sample_rate, "recordings/live")?;
     scanner.spectrum = display;
+
     // Cancellation during archive setup must not open the receiver.
     if !running.load(Ordering::Relaxed) {
+        log::info!("Scan cancelled before receiver startup");
         return Ok(0);
     }
     let mut stream = open()?;
@@ -69,6 +75,7 @@ fn receive<I: Input>(
         .name("live-dsp".into())
         .spawn(move || process(&mut scanner, format, rx))?;
     let result = acquire(&mut stream, running, &tx, &events);
+
     // Release USB before waiting for pending audio writes, including on read errors.
     drop(stream);
     drop(tx);
@@ -84,6 +91,7 @@ fn receive<I: Input>(
 }
 
 type Block = (u64, Vec<u8>);
+
 fn acquire(
     stream: &mut impl Input,
     running: &AtomicBool,
@@ -121,6 +129,7 @@ fn acquire(
     }
     Ok(offset)
 }
+
 fn process(
     scanner: &mut Scanner,
     format: Iq,
@@ -143,5 +152,6 @@ fn process(
     }
     scanner.reset()
 }
+
 #[cfg(test)]
 mod tests;

@@ -73,6 +73,7 @@ struct Track {
     cancelled: AtomicBool,
     millis: AtomicU64,
 }
+
 impl Track {
     fn play(&self) -> Result<()> {
         log::debug!("Playing recording: {}", self.path.display());
@@ -90,6 +91,7 @@ impl Track {
             format => anyhow::bail!("Unsupported output format: {format}"),
         }
     }
+
     fn stream<T: SizedSample + FromSample<i16>>(
         &self,
         device: &cpal::Device,
@@ -104,6 +106,7 @@ impl Track {
         let queue = Arc::new(ArrayQueue::new((rate / 10) as usize));
         let input = queue.clone();
         let (errors, failed) = mpsc::channel();
+
         // The device callback never waits on the filesystem or the decoder.
         let stream = device.build_output_stream(
             config,
@@ -170,32 +173,38 @@ struct Request {
     track: Arc<Track>,
     done: Sender<Result<()>>,
 }
+
 struct Active {
     id: u64,
     track: Arc<Track>,
     done: Receiver<Result<()>>,
 }
+
 #[derive(Default)]
 pub(super) struct Player {
     worker: Option<Sender<Request>>,
     active: Option<Active>,
     pub error: Option<String>,
 }
+
 impl Player {
     pub fn id(&self) -> Option<u64> {
         self.active.as_ref().map(|a| a.id)
     }
+
     pub fn seconds(&self) -> f32 {
         self.active.as_ref().map_or(0., |a| {
             a.track.millis.load(Ordering::Relaxed) as f32 / 1000.
         })
     }
+
     pub fn stop(&mut self) {
         if let Some(active) = self.active.take() {
             active.track.cancelled.store(true, Ordering::Relaxed);
         }
         self.error = None;
     }
+
     pub fn toggle(&mut self, id: u64, path: &Path) {
         let same = self.id() == Some(id);
         self.stop();
@@ -203,6 +212,7 @@ impl Player {
             self.fail(e);
         }
     }
+
     fn start(&mut self, id: u64, path: &Path) -> Result<()> {
         if self.worker.is_none() {
             let (tx, rx) = mpsc::channel::<Request>();
@@ -222,11 +232,12 @@ impl Player {
             cancelled: AtomicBool::new(false),
             millis: AtomicU64::new(0),
         });
+
         // Each request has its own reply so a cancelled track cannot clear a newer one.
         let (tx, done) = mpsc::channel();
         self.worker
             .as_ref()
-            .unwrap()
+            .context("Audio worker unavailable")?
             .send(Request {
                 track: track.clone(),
                 done: tx,
@@ -235,11 +246,13 @@ impl Player {
         self.active = Some(Active { id, track, done });
         Ok(())
     }
+
     fn fail(&mut self, e: anyhow::Error) {
         log::error!("Playback failed: {e:#}");
         self.error = Some(format!("Playback failed: {e}"));
         self.worker = None;
     }
+
     pub fn poll(&mut self) -> bool {
         let Some(active) = &self.active else {
             return false;
@@ -254,10 +267,12 @@ impl Player {
         true
     }
 }
+
 impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
     }
 }
+
 #[cfg(test)]
 mod tests;

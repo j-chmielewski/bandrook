@@ -23,6 +23,7 @@ pub fn check_space(dir: &Path, bytes: u64) -> Result<()> {
 pub fn capture(radio: &Radio, seconds: u32, base: &Path, running: &AtomicBool) -> Result<()> {
     save(radio, seconds, base, running, || radio.start())
 }
+
 fn save(
     radio: &Radio,
     seconds: u32,
@@ -50,6 +51,7 @@ fn save(
         "capture already exists"
     );
     let samples = u64::from(seconds) * u64::from(radio.sample_rate);
+
     // Check the largest possible stream before opening USB. The actual format
     // is negotiated by the driver and stays fixed for the entire capture.
     check_space(
@@ -92,29 +94,30 @@ fn save(
     let mut doc = json!({
         "global": {
             "core:datatype": datatype, "core:sample_rate": radio.sample_rate,
-            "core:version": "1.0.0", "core:hw": radio.receiver.key(), "core:recorder": "omniband",
-            "core:extensions": [{"name":"omniband", "version":"1.0.0", "optional":true}],
-            "omniband:sample_count": samples
+            "core:version": "1.0.0", "core:hw": radio.receiver.key(), "core:recorder": "bandrook",
+            "core:extensions": [{"name":"bandrook", "version":"1.0.0", "optional":true}],
+            "bandrook:sample_count": samples
         },
         "captures": [{"core:sample_start":0, "core:frequency":radio.center_hz}],
         "annotations": []
     });
     let global = &mut doc["global"];
     if let Iq::Cs16(scale) = format {
-        global["omniband:full_scale"] = json!(scale);
+        global["bandrook:full_scale"] = json!(scale);
     }
     if radio.receiver.generic() {
-        global["omniband:agc"] = json!(radio.gain.agc);
+        global["bandrook:agc"] = json!(radio.gain.agc);
         if let Some(gain) = radio.gain.gain {
-            global["omniband:requested_gain_db"] = json!(gain);
+            global["bandrook:requested_gain_db"] = json!(gain);
         }
     } else {
-        global["omniband:amp"] = json!(radio.amp);
-        global["omniband:lna_db"] = json!(radio.lna_gain);
-        global["omniband:vga_db"] = json!(radio.vga_gain);
+        global["bandrook:amp"] = json!(radio.amp);
+        global["bandrook:lna_db"] = json!(radio.lna_gain);
+        global["bandrook:vga_db"] = json!(radio.vga_gain);
     }
     let mut header = NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut header, &doc)?;
+
     // Publish metadata last so replay never sees a partial data file. Never replace another run.
     tmp.as_file().sync_all()?;
     header.as_file().sync_all()?;
@@ -126,6 +129,7 @@ fn save(
     log::info!("Saved capture: path={} samples={samples}", meta.display());
     Ok(())
 }
+
 pub struct Replay {
     data: File,
     bytes: u64,
@@ -135,10 +139,12 @@ pub struct Replay {
     #[cfg(feature = "gui")]
     pub gains: [Option<u16>; 2],
 }
+
 impl Replay {
     pub fn samples(&self) -> u64 {
         self.bytes / self.format.width() as u64
     }
+
     pub fn open(path: &Path) -> Result<Self> {
         log::debug!("Starting replay: path={}", path.display());
         ensure!(
@@ -147,13 +153,18 @@ impl Replay {
         );
         let doc: Value = serde_json::from_reader(File::open(path)?.take(1024 * 1024))?;
         let g = &doc["global"];
+
+        // Read captures made before the rename without modifying their metadata.
+        let extension = |key: &str| {
+            g.get(format!("bandrook:{key}"))
+                .or_else(|| g.get(format!("omniband:{key}")))
+        };
         let captures = doc["captures"].as_array().context("missing captures")?;
         let format = match g["core:datatype"].as_str() {
             Some("ci8") => Iq::Cs8,
             Some("cu8") => Iq::Cu8,
             Some("ci16_le") => {
-                let scale = g
-                    .get("omniband:full_scale")
+                let scale = extension("full_scale")
                     .map_or(Some(32768.), Value::as_f64)
                     .context("Invalid IQ scale")?;
                 ensure!((1.0..=32768.).contains(&scale), "Invalid IQ scale");
@@ -186,8 +197,7 @@ impl Replay {
         ensure!(
             left > 0
                 && left.is_multiple_of(width)
-                && g.get("omniband:sample_count")
-                    .is_none_or(|n| n == left / width),
+                && extension("sample_count").is_none_or(|n| n == left / width),
             "inconsistent IQ length"
         );
         Ok(Replay {
@@ -197,8 +207,11 @@ impl Replay {
             center,
             rate: rate as u32,
             #[cfg(feature = "gui")]
-            gains: ["omniband:lna_db", "omniband:vga_db"]
-                .map(|key| g[key].as_u64().and_then(|v| u16::try_from(v).ok())),
+            gains: ["lna_db", "vga_db"].map(|key| {
+                extension(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u16::try_from(v).ok())
+            }),
         })
     }
 
@@ -231,6 +244,7 @@ impl Replay {
             }
             Ok(())
         })();
+
         // Close pending WAVs even after a short read or a failed push.
         let closed = scanner.reset();
         result?;
@@ -255,5 +269,6 @@ pub fn replay(path: &Path, output: Output, running: &AtomicBool) -> Result<()> {
     log::info!("Finished replay: path={}", path.display());
     Ok(())
 }
+
 #[cfg(test)]
 mod tests;

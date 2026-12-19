@@ -589,6 +589,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "bandrook"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clap",
+ "cpal",
+ "crossbeam-queue",
+ "ctrlc",
+ "dirs",
+ "env_logger",
+ "fs2",
+ "gpui",
+ "gpui_platform",
+ "hound",
+ "image",
+ "jiff 1.1.0",
+ "log",
+ "num-complex",
+ "rustfft",
+ "rustix",
+ "same-file",
+ "serde",
+ "serde_json",
+ "soapysdr",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3857,36 +3887,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "omniband"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clap",
- "cpal",
- "crossbeam-queue",
- "ctrlc",
- "dirs",
- "env_logger",
- "fs2",
- "gpui",
- "gpui_platform",
- "hound",
- "image",
- "jiff 1.1.0",
- "log",
- "num-complex",
- "rustfft",
- "rustix",
- "same-file",
- "serde",
- "serde_json",
- "soapysdr",
- "tempfile",
- "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

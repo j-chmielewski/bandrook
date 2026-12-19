@@ -1,4 +1,5 @@
 use super::{Band, Field, Limits, Range, Settings};
+
 #[test]
 fn test_clipped_rate_grid_and_disjoint_steps() {
     let band = |minimum, maximum, step| {

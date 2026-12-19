@@ -15,6 +15,7 @@ pub struct Selector {
     #[arg(long)]
     pub(crate) serial: Option<String>,
 }
+
 #[derive(clap::Args, Default, PartialEq)]
 pub struct Gain {
     /// Overall RX gain in dB for non-HackRF devices.
@@ -24,13 +25,16 @@ pub struct Gain {
     #[arg(long)]
     pub agc: bool,
 }
+
 impl Selector {
     pub fn key(&self) -> &str {
         self.driver.as_deref().unwrap_or("hackrf")
     }
+
     pub fn generic(&self) -> bool {
         !self.key().eq_ignore_ascii_case("hackrf")
     }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.key().is_empty()
@@ -48,6 +52,7 @@ impl Selector {
         );
         Ok(())
     }
+
     pub(crate) fn open(&self) -> Result<Device> {
         self.validate()?;
         let mut args = soapysdr::Args::new();
@@ -63,6 +68,7 @@ impl Selector {
         Ok(device)
     }
 }
+
 pub fn probe(selector: Selector) -> Result<()> {
     log::debug!("Reading RX capabilities: driver={}", selector.key());
     let device = selector.open()?;
@@ -85,6 +91,7 @@ pub fn probe(selector: Selector) -> Result<()> {
     log::info!("Read RX capabilities: driver={}", selector.key());
     Ok(())
 }
+
 fn accepts(ranges: &[Range], value: f64) -> bool {
     ranges.iter().any(|r| {
         let delta = value - r.minimum;
@@ -94,6 +101,7 @@ fn accepts(ranges: &[Range], value: f64) -> bool {
             && (r.step == 0. || (delta - (delta / r.step).round() * r.step).abs() < 1e-6)
     })
 }
+
 fn negotiate(native: Format, scale: f64, formats: &[Format]) -> Result<Iq> {
     // Multi-byte native buffers use host order. Only select these on little-endian hosts.
     match native {
@@ -112,6 +120,7 @@ fn negotiate(native: Format, scale: f64, formats: &[Format]) -> Result<Iq> {
     log::warn!("Using normalized CF32 instead of native {native:?} scale={scale}");
     Ok(Iq::Cf32)
 }
+
 pub fn open(radio: &Radio) -> Result<Box<dyn Input>> {
     let selector = &radio.receiver;
     log::debug!(
@@ -188,11 +197,13 @@ pub fn open(radio: &Radio) -> Result<Box<dyn Input>> {
     }
     start::<Complex<i8>>(&device, Iq::Cs8)
 }
+
 struct Stream<T: StreamSample> {
     format: Iq,
     rx: RxStream<T>,
     samples: Vec<T>,
 }
+
 fn start<T: StreamSample + bytemuck::Pod>(device: &Device, format: Iq) -> Result<Box<dyn Input>> {
     let mut rx = device.rx_stream::<T>(&[0])?;
     let samples = vec![T::zeroed(); BLOCK / 2];
@@ -204,10 +215,12 @@ fn start<T: StreamSample + bytemuck::Pod>(device: &Device, format: Iq) -> Result
         format,
     }))
 }
+
 impl<T: StreamSample + bytemuck::Pod> Input for Stream<T> {
     fn format(&self) -> Iq {
         self.format
     }
+
     fn read(&mut self, limit: usize, running: &AtomicBool) -> Result<&[u8]> {
         let n = self.samples.len().min(limit / std::mem::size_of::<T>());
         ensure!(n > 0, "IQ read buffer too small");
@@ -217,6 +230,7 @@ impl<T: StreamSample + bytemuck::Pod> Input for Stream<T> {
         Ok(bytemuck::cast_slice(&self.samples[..count]))
     }
 }
+
 fn read_until_ready(
     running: &AtomicBool,
     n: usize,
@@ -234,5 +248,6 @@ fn read_until_ready(
     }
     Ok(0)
 }
+
 #[cfg(test)]
 mod tests;

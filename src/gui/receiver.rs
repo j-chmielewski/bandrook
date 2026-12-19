@@ -1,5 +1,5 @@
 //! A receiver session owns its worker until the archive and final selection are complete.
-use super::{Mode, Prototype, Request, Settings, Snapshot, simulation};
+use super::{MainWindow, Mode, Request, Settings, Snapshot, simulation};
 use crate::{Output, Radio, live, session, sigmf::Replay};
 use anyhow::{Result, ensure};
 use gpui::Context;
@@ -22,6 +22,7 @@ pub(super) struct Capture {
     format: crate::iq::Iq,
     samples: u64,
 }
+
 pub(super) struct Source {
     pub receiver: crate::Receiver,
     pub capture: Option<Capture>,
@@ -29,12 +30,14 @@ pub(super) struct Source {
     pub message: String,
     job: Option<Job>,
 }
+
 struct Job {
     events: std::sync::mpsc::Receiver<session::Event>,
     running: Arc<AtomicBool>,
     frames: Arc<Mutex<Option<Snapshot>>>,
     task: JoinHandle<Result<u64>>,
 }
+
 impl Source {
     pub fn new(path: Option<PathBuf>, receiver: crate::Receiver) -> Result<Self> {
         let capture = if let Some(path) = path {
@@ -70,6 +73,7 @@ impl Source {
             job: None,
         })
     }
+
     pub fn settings(&self) -> Settings {
         let Some(input) = &self.capture else {
             return Settings::default();
@@ -82,9 +86,11 @@ impl Source {
             ..Settings::default()
         }
     }
+
     pub fn duration(&self) -> Option<u64> {
         self.capture.as_ref().map(|c| c.samples / u64::from(c.rate))
     }
+
     fn start(&mut self, request: Request, manual_gain: bool, root: &std::path::Path) -> Result<()> {
         let receiver = self.receiver.clone();
         let capture = self.capture.clone();
@@ -159,6 +165,7 @@ impl Source {
                         };
                         live::scan(radio, out, &flag, Some(tx))
                     };
+
                     // The scanner drops the only sender before we join the display worker.
                     display
                         .join()
@@ -177,6 +184,7 @@ impl Source {
         });
         Ok(())
     }
+
     fn stop(&self) {
         if let Some(job) = &self.job {
             log::debug!("Requesting receiver stop");
@@ -184,6 +192,7 @@ impl Source {
         }
     }
 }
+
 impl Drop for Source {
     fn drop(&mut self) {
         self.stop();
@@ -192,7 +201,8 @@ impl Drop for Source {
         }
     }
 }
-impl Prototype {
+
+impl MainWindow {
     pub(super) fn toggle_receiver(&mut self, cx: &mut Context<Self>) {
         match self.mode {
             Mode::Idle => {
@@ -215,7 +225,9 @@ impl Prototype {
                 if let Some(old) = self.snapshot.take() {
                     cx.drop_image(old.waterfall, None);
                 }
-                let source = self.source.as_mut().unwrap();
+                let Some(source) = &mut self.source else {
+                    return;
+                };
                 match source.start(
                     Request {
                         session: self.session,
@@ -237,15 +249,21 @@ impl Prototype {
                 }
             }
             Mode::Scanning | Mode::Starting => {
-                self.source.as_ref().unwrap().stop();
+                let Some(source) = &self.source else {
+                    return;
+                };
+                source.stop();
                 self.mode = Mode::Stopping;
             }
             _ => {}
         }
         cx.notify();
     }
+
     pub(super) fn tick_receiver(&mut self, cx: &mut Context<Self>) {
-        let source = self.source.as_mut().unwrap();
+        let Some(source) = &mut self.source else {
+            return;
+        };
         let Some(job) = source.job.as_ref() else {
             return;
         };
@@ -255,13 +273,15 @@ impl Prototype {
                 self.mode = Mode::Scanning;
             }
             self.elapsed = frame.request.millis;
+            let id = frame.waterfall.id;
             if let Some(old) = self.snapshot.replace(frame)
-                && old.waterfall.id != self.snapshot.as_ref().unwrap().waterfall.id
+                && old.waterfall.id != id
             {
                 cx.drop_image(old.waterfall, None);
             }
             cx.notify();
         }
+
         // Observe completion first. Once true both event producers have stopped,
         // so the drain includes the last WAVs and any shutdown recovery results.
         let finished = job.task.is_finished();
@@ -274,17 +294,16 @@ impl Prototype {
             self.activity.classifying = false;
             if source.capture.is_some() {
                 for clip in &self.clips {
-                    log::debug!(
-                        "Replay row: path={} class={:?}",
-                        clip.path.as_ref().unwrap().display(),
-                        clip.class
-                    );
+                    let Some(path) = &clip.path else {
+                        continue;
+                    };
+                    log::debug!("Replay row: path={} class={:?}", path.display(), clip.class);
                 }
             }
-            let result = source
-                .job
-                .take()
-                .unwrap()
+            let Some(job) = source.job.take() else {
+                return;
+            };
+            let result = job
                 .task
                 .join()
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Receiver worker panicked")));
@@ -300,6 +319,10 @@ impl Prototype {
                     } else {
                         "Stopped"
                     };
+                    log::info!(
+                        "Finished GUI session: session={} samples={samples} outcome={outcome}",
+                        self.session
+                    );
                     source.message = format!("{outcome}  ·  {}", source.message);
                 }
                 Err(e) => {

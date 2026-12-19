@@ -27,6 +27,7 @@ impl Field {
             Self::Channels => "Channels",
         }
     }
+
     pub(super) fn value(self, s: Settings) -> f64 {
         match self {
             Self::Center => s.center,
@@ -46,6 +47,7 @@ impl Field {
             Self::Channels => s.channels as f64,
         }
     }
+
     fn display(self, s: Settings) -> String {
         match self {
             Self::Center if (s.center * 1000.).fract().abs() > 1e-7 => {
@@ -58,6 +60,7 @@ impl Field {
             _ => format!("{} dB", self.value(s)),
         }
     }
+
     pub(super) fn step(self) -> f64 {
         match self {
             Self::Center => 0.025,
@@ -66,6 +69,7 @@ impl Field {
             _ => 1.,
         }
     }
+
     pub(super) fn apply(self, s: &mut Settings, n: f64) -> Result<(), &'static str> {
         match self {
             Self::Gain if n.is_finite() => s.gain = n,
@@ -93,7 +97,7 @@ impl Field {
     }
 }
 
-impl Prototype {
+impl MainWindow {
     fn apply_value(&mut self, field: Field, value: f64) -> Result<(), &'static str> {
         let mut candidate = self.settings;
         field.apply(&mut candidate, value)?;
@@ -108,6 +112,7 @@ impl Prototype {
         self.settings = candidate;
         Ok(())
     }
+
     pub(super) fn commit_input(&mut self) -> bool {
         let Some((field, text)) = &self.editing else {
             return true;

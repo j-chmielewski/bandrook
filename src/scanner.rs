@@ -15,6 +15,7 @@ use std::{
 };
 
 type Writer = WavWriter<BufWriter<File>>;
+
 struct Channel {
     id: u64,
     hz: i64,
@@ -30,6 +31,7 @@ struct Channel {
     audio: crate::resample::Converter,
     w: Writer,
 }
+
 impl Channel {
     fn finish(
         mut self,
@@ -43,6 +45,7 @@ impl Channel {
             .finalize()
             .with_context(|| format!("finalizing {}", self.path.display()))?;
         log::info!("Saved recording: {}", self.path.display());
+
         // Queue the row first so even an immediate ranking result has a matching WAV.
         if let Some(tx) = events {
             let _ = tx.send(crate::session::Event::Saved {
@@ -53,6 +56,7 @@ impl Channel {
                 seconds,
             });
         }
+
         // Publish only finalized headers. A slow classifier must never stall IQ processing.
         if let Some(tx) = completed {
             match tx.try_send(self.path) {
@@ -71,6 +75,7 @@ impl Channel {
         Ok(())
     }
 }
+
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub struct Spectrum {
     pub millis: u64,
@@ -102,6 +107,7 @@ pub struct Scanner {
     seq: u64,
     pub completed: Option<SyncSender<PathBuf>>,
 }
+
 impl Scanner {
     pub fn new(center: u64, fs: u32, dir: PathBuf, db: f32, max: usize) -> Result<Self> {
         fs::create_dir_all(&dir)?;
@@ -135,9 +141,11 @@ impl Scanner {
             spectrum: None,
         })
     }
+
     pub fn reset(&mut self) -> Result<()> {
         self.resume_at(0)
     }
+
     pub fn resume_at(&mut self, origin: u64) -> Result<()> {
         self.origin = origin;
         for ch in self.channels.drain(..) {
@@ -149,6 +157,7 @@ impl Scanner {
         self.frame = 0;
         Ok(())
     }
+
     pub fn push(&mut self, bytes: &[u8], format: crate::iq::Iq) -> Result<()> {
         format.append(bytes, &mut self.input);
         let mut pos = 0;
@@ -159,6 +168,7 @@ impl Scanner {
                 .map(|(x, w)| x * w)
                 .collect();
             self.fft.process(&mut s);
+
             // Center DC so increasing indices correspond to increasing radio frequency.
             s.rotate_left(self.n / 2);
             self.frame += 1;
@@ -172,6 +182,7 @@ impl Scanner {
             if self.history.len() > self.period as usize * 2 {
                 self.history.pop_front();
             }
+
             // Leave room for WAV headers and buffered writes even on a long live scan.
             if self.frame.is_multiple_of(self.period * 50) {
                 crate::sigmf::check_space(&self.dir, 8 << 20)?;
@@ -189,6 +200,7 @@ impl Scanner {
         self.input.drain(..pos);
         Ok(())
     }
+
     fn spectrum_frame(&self) -> Spectrum {
         // A full-scale complex tone has amplitude 128. The Hann coherent gain is 1/2.
         let reference = (64. * self.n as f32).powi(2) * self.period as f32;
@@ -212,15 +224,18 @@ impl Scanner {
                 .collect(),
         }
     }
+
     fn detect(&mut self) -> Result<()> {
         let bw = self.fs as f32 / self.n as f32;
         let radius = (8000. / bw).ceil() as usize;
+
         // Fall back to a narrower passband unless a fresh opening-level peak
         // confirms the channel during this detection period.
         for c in &mut self.channels {
             c.narrow = true;
         }
         let mut peaks = vec![];
+
         // Median in local spectral tiles resists sparse strong carriers.
         for (tile, chunk) in self.power.chunks(128).enumerate() {
             let mut noise = chunk.to_vec();
@@ -237,6 +252,7 @@ impl Scanner {
                 {
                     continue;
                 }
+
                 // Restrict weak peaks to the channel core so a neighbor's outer
                 // sidebands cannot keep a silent recorder open.
                 if p > floor * self.ratio {
@@ -250,6 +266,7 @@ impl Scanner {
                 }
             }
         }
+
         // Resolve nearby sidebands in favor of the strongest peak before allocating recorders.
         peaks.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         let mut used = vec![];
@@ -272,6 +289,7 @@ impl Scanner {
                 continue;
             }
             let bin = carrier_bin(&self.power, k, bw);
+
             // A distant sideband can converge on a channel already opened in this frame.
             if self.channels.iter().any(|c| c.bin.abs_diff(bin) <= radius) {
                 continue;
@@ -285,6 +303,7 @@ impl Scanner {
             log::debug!("Opening recording: {}", path.display());
             let file =
                 File::create_new(&path).with_context(|| format!("creating {}", path.display()))?;
+
             // The first saved hop predates detection by the buffered pre-roll.
             let start_sample =
                 self.origin + (self.frame - self.history.len() as u64) * (self.n as u64 / 2);
@@ -313,6 +332,7 @@ impl Scanner {
                     },
                 )?,
             };
+
             // Replay buffered frames before live audio so detection latency does not clip the onset.
             for (i, s) in self.history.iter().enumerate() {
                 render(
@@ -362,8 +382,10 @@ fn carrier_bin(power: &[f32], peak: usize, bin_hz: f32) -> usize {
             moment += (bin as f32 - center as f32) * energy;
             total += energy;
         }
+
         // Bound the search to one NFM deviation so adjacent channels cannot pull it indefinitely.
         let next = (center as f32 + moment / total).round() as usize;
+
         // Keep the direction of a large correction. Falling back to the original peak
         // would make a weak outer sideband look like a separate carrier.
         let next = next.clamp(peak - max_shift, peak + max_shift);
@@ -399,6 +421,7 @@ fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) ->
         return Ok(());
     }
     let mut x = [C::default(); 32];
+
     // A half-window hop advances odd bins by half a cycle. Undo this before overlap-add.
     let sign = if c.bin % 2 == 1 && frame.is_multiple_of(2) {
         -1.
@@ -423,6 +446,7 @@ fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) ->
         c.tail[i] = x[i + m / 2];
         let phase = (z * c.prev.conj()).arg();
         c.prev = z;
+
         // Remove residual tuning offset from the discriminator output.
         c.dc += (2. * PI * 40. / (bw * m as f32)) * (phase - c.dc);
         let pcm =

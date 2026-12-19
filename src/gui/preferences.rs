@@ -1,6 +1,6 @@
 //! Only live GUI sessions save preferences. Device identity excludes transient
 //! capabilities, which must be read again before opening a stream.
-use super::{Field, Prototype, Settings};
+use super::{Field, MainWindow, Settings};
 use crate::soapy::Selector;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ struct Profile {
     device: Selector,
     settings: Settings,
 }
+
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Preferences {
@@ -26,6 +27,7 @@ pub(super) struct Preferences {
     #[serde(skip)]
     path: Option<PathBuf>,
 }
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -37,16 +39,21 @@ impl Default for Preferences {
         }
     }
 }
+
 fn same(a: &Selector, b: &Selector) -> bool {
     a.key() == b.key() && a.serial == b.serial
 }
+
 impl Preferences {
     pub fn load() -> Self {
         let Some(dir) = dirs::config_dir() else {
             log::warn!("No user configuration directory");
             return Self::default();
         };
-        let path = dir.join("omniband/settings.toml");
+        Self::load_from(dir.join("bandrook/settings.toml"))
+    }
+
+    fn load_from(path: PathBuf) -> Self {
         log::debug!("Loading GUI preferences: path={}", path.display());
         match Self::read(path) {
             Ok(value) => {
@@ -60,6 +67,7 @@ impl Preferences {
             }
         }
     }
+
     fn read(path: PathBuf) -> Result<Self> {
         let mut prefs = match fs::File::open(&path) {
             Ok(file) => {
@@ -99,11 +107,13 @@ impl Preferences {
         prefs.path = Some(path);
         Ok(prefs)
     }
+
     pub fn resize(&mut self, w: u32, h: u32) {
         if (740..=16384).contains(&w) && (640..=16384).contains(&h) {
             self.window = [w, h];
         }
     }
+
     pub fn resolve(&self, cli: Selector) -> Selector {
         if cli == Selector::default() {
             self.last.clone()
@@ -111,6 +121,7 @@ impl Preferences {
             cli
         }
     }
+
     pub fn settings(&self, device: &Selector) -> Settings {
         self.profiles
             .iter()
@@ -118,6 +129,7 @@ impl Preferences {
             .map(|p| p.settings)
             .unwrap_or_default()
     }
+
     pub fn remember(&mut self, device: &Selector, mut settings: Settings) {
         settings.amp = false;
         self.last = device.clone();
@@ -130,6 +142,7 @@ impl Preferences {
             });
         }
     }
+
     fn save(&self) -> Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -137,6 +150,7 @@ impl Preferences {
         log::debug!("Saving GUI preferences: path={}", path.display());
         let dir = path.parent().context("Missing configuration directory")?;
         fs::create_dir_all(dir)?;
+
         // Publish only a complete TOML file, on the same volume as its destination.
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(toml::to_string_pretty(self)?.as_bytes())?;
@@ -146,17 +160,18 @@ impl Preferences {
         Ok(())
     }
 }
-impl Prototype {
+
+impl MainWindow {
     pub(super) fn save_preferences(&mut self) {
-        if !self.live() {
+        let Some(source) = self.source.as_ref().filter(|s| s.capture.is_none()) else {
             return;
-        }
-        self.preferences
-            .remember(&self.source.as_ref().unwrap().receiver, self.settings);
+        };
+        self.preferences.remember(&source.receiver, self.settings);
         if let Err(e) = self.preferences.save() {
             log::warn!("Cannot save GUI preferences: {e:#}");
         }
     }
 }
+
 #[cfg(test)]
 mod tests;

@@ -48,7 +48,7 @@ fn test_short_clip_padding_rate_and_stereo_preserve_first_and_last_samples() -> 
 #[test]
 fn test_withdrawal_keeps_original_and_stale_completion_cannot_stop_next_track() -> Result<()> {
     use crate::{
-        prototype::transmissions::{Activity, Class},
+        gui::transmissions::{Activity, Class},
         session::Event,
     };
     let (tx, rx) = mpsc::channel();

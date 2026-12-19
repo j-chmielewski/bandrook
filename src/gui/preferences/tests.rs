@@ -1,8 +1,9 @@
 use super::{Preferences, Selector, Settings};
+
 #[test]
 fn test_profiles_follow_serial_without_restoring_amp() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("omniband/settings.toml");
+    let path = dir.path().join("bandrook/settings.toml");
     let mut prefs = Preferences::read(path.clone())?;
     let device = |serial: &str| Selector {
         driver: Some("hackrf".into()),
@@ -38,13 +39,17 @@ fn test_profiles_follow_serial_without_restoring_amp() -> anyhow::Result<()> {
     assert!(loaded.recordings_dir.ends_with("recordings/custom"));
     Ok(())
 }
+
 #[test]
 fn test_invalid_profile_is_not_rewritten() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("settings.toml");
     let invalid = "[[profiles]]\n[profiles.device]\n[profiles.settings]\nrate = 3";
     std::fs::write(&path, invalid)?;
-    assert!(Preferences::read(path.clone()).is_err());
+    let mut prefs = Preferences::load_from(path.clone());
+    prefs.resize(900, 900);
+    prefs.remember(&Selector::default(), Settings::default());
+    prefs.save()?;
     assert_eq!(std::fs::read_to_string(path)?, invalid);
     Ok(())
 }

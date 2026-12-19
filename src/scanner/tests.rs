@@ -1,4 +1,5 @@
 use super::*;
+
 #[test]
 fn test_simultaneous_nfm_tones() -> Result<()> {
     verify_pair(
@@ -92,6 +93,7 @@ fn verify_pair(
 fn test_stronger_sideband_does_not_shift_the_recorded_carrier() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let mut scan = Scanner::new(100_000_000, 2_000_000, folder.path().into(), 15., 4)?;
+
     // A deviation of 2.5 kHz nearly nulls the carrier for a 1 kHz tone.
     let mut bytes = Vec::new();
     for i in 0..125_000 {
@@ -119,6 +121,7 @@ fn test_display_preserves_shifted_peak_without_waiting_for_renderer() -> Result<
     let mut scan = Scanner::new(145_000_000, 10_000_000, folder.path().into(), 12., 1)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     scan.spectrum = Some(tx);
+
     // A quarter turn per sample places the tone 2.5 MHz above DC.
     let iq = [8, 0, 0, 8, 248, 0, 0, 248].repeat(125_000);
     scan.push(&iq, crate::iq::Iq::Cs8)?;

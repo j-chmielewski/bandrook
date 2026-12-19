@@ -1,4 +1,5 @@
 use super::{Selector, unique};
+
 #[test]
 fn test_discovery_keeps_distinct_serials_and_rejects_empty_driver() {
     let device = |key: &str, s: &str| Selector {

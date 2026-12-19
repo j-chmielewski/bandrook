@@ -1,4 +1,5 @@
 use super::*;
+
 #[test]
 fn test_timeout_retries_short_read_but_stop_and_overflow_end_stream() -> Result<()> {
     let run = AtomicBool::new(true);
@@ -20,6 +21,7 @@ fn test_timeout_retries_short_read_but_stop_and_overflow_end_stream() -> Result<
     );
     Ok(())
 }
+
 #[test]
 fn test_native_preference_fallback_and_disjoint_rate_steps() -> Result<()> {
     assert_eq!(
@@ -49,6 +51,7 @@ fn test_native_preference_fallback_and_disjoint_rate_steps() -> Result<()> {
     }
     Ok(())
 }
+
 #[test]
 fn test_selection_requires_an_unambiguous_driver() {
     let mut device = Selector {

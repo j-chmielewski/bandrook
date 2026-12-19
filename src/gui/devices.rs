@@ -12,12 +12,16 @@ use std::{
 #[derive(Serialize, Deserialize)]
 enum Query {
     Discover,
+
     Inspect(Selector),
 }
+
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Devices(Vec<Selector>),
+
     Limits(limits::Limits),
+
     Failure(String),
 }
 
@@ -45,6 +49,7 @@ pub(crate) fn query(request: &str) -> Result<()> {
     serde_json::to_writer(std::io::stdout(), &reply)?;
     Ok(())
 }
+
 fn unique(devices: impl IntoIterator<Item = Selector>) -> Vec<Selector> {
     let mut list = Vec::new();
     for device in devices {
@@ -54,17 +59,20 @@ fn unique(devices: impl IntoIterator<Item = Selector>) -> Vec<Selector> {
     }
     list
 }
+
 fn title(device: &Selector) -> String {
     match &device.serial {
         Some(serial) => format!("{} · {serial}", device.key()),
         None => format!("{} · default", device.key()),
     }
 }
+
 struct Pending {
     child: Child,
     output: std::fs::File,
     since: Instant,
 }
+
 impl Drop for Pending {
     fn drop(&mut self) {
         // Never leave a query holding USB after timeout or window close.
@@ -72,9 +80,11 @@ impl Drop for Pending {
         let _ = self.child.wait();
     }
 }
+
 impl Pending {
     fn launch(query: Query) -> Result<Self> {
         log::debug!("Starting receiver query");
+
         // A file avoids deadlocking on a full pipe before the parent sees exit.
         let output = tempfile::tempfile()?;
         let child = Command::new(std::env::current_exe()?)
@@ -89,6 +99,7 @@ impl Pending {
             since: Instant::now(),
         })
     }
+
     fn poll(&mut self) -> Result<Option<Reply>> {
         let Some(status) = self.child.try_wait()? else {
             ensure!(
@@ -108,6 +119,7 @@ impl Pending {
         ))
     }
 }
+
 #[derive(Default)]
 pub(super) struct Picker {
     pub expanded: bool,
@@ -115,21 +127,24 @@ pub(super) struct Picker {
     devices: Vec<Selector>,
     pending: Option<Pending>,
 }
+
 impl Picker {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
 }
-impl Prototype {
+
+impl MainWindow {
     pub(super) fn needs_inspection(&self) -> bool {
         self.live() && self.devices.limits.is_none()
     }
+
     pub(super) fn inspect(&mut self, cx: &mut Context<Self>) {
-        self.begin_query(
-            Query::Inspect(self.source.as_ref().unwrap().receiver.clone()),
-            cx,
-        );
+        if let Some(source) = &self.source {
+            self.begin_query(Query::Inspect(source.receiver.clone()), cx);
+        }
     }
+
     fn begin_query(&mut self, query: Query, cx: &mut Context<Self>) {
         if !self.live() || self.mode != Mode::Idle || self.devices.busy() {
             return;
@@ -144,12 +159,16 @@ impl Prototype {
         }
         cx.notify();
     }
+
     fn query_error(&mut self, e: anyhow::Error) {
         log::warn!("Receiver query failed: {e:#}");
-        let s = self.source.as_mut().unwrap();
+        let Some(s) = &mut self.source else {
+            return;
+        };
         s.failed = true;
         s.message = e.to_string();
     }
+
     pub(super) fn poll_devices(&mut self, cx: &mut Context<Self>) {
         let Some(job) = self.devices.pending.as_mut() else {
             return;
@@ -168,7 +187,9 @@ impl Prototype {
                     Ok(()) => {
                         self.settings = settings;
                         self.devices.limits = Some(caps);
-                        let s = self.source.as_mut().unwrap();
+                        let Some(s) = &mut self.source else {
+                            return;
+                        };
                         s.failed = false;
                         s.message = "Receiver ready. Check settings before Scan.".into();
                         log::info!("Read receiver limits: driver={}", s.receiver.key());
@@ -177,7 +198,9 @@ impl Prototype {
             }
             Ok(Some(Reply::Devices(list))) => {
                 log::info!("Receiver search completed: count={}", list.len());
-                let s = self.source.as_mut().unwrap();
+                let Some(s) = &mut self.source else {
+                    return;
+                };
                 s.failed = list.is_empty();
                 s.message = if list.is_empty() {
                     "No receivers found. Check USB and plugins."
@@ -193,8 +216,12 @@ impl Prototype {
         }
         cx.notify();
     }
+
     pub(super) fn device_buttons(&self, cx: &mut Context<Self>) -> Div {
-        let device = &self.source.as_ref().unwrap().receiver;
+        let Some(source) = &self.source else {
+            return row();
+        };
+        let device = &source.receiver;
         let enabled = self.mode == Mode::Idle && !self.devices.busy();
         row()
             .gap_2()
@@ -232,6 +259,7 @@ impl Prototype {
                     }),
             )
     }
+
     pub(super) fn device_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("receiver-list")
@@ -259,7 +287,10 @@ impl Prototype {
                         v.devices.limits = None;
                         v.editing = None;
                         v.error = None;
-                        let source = v.source.as_mut().unwrap();
+                        let Some(source) = &mut v.source else {
+                            return;
+                        };
+                        log::debug!("Selecting receiver: driver={}", device.key());
                         v.preferences.remember(&source.receiver, v.settings);
                         source.receiver = device.clone();
                         v.settings = v.preferences.settings(&device);
@@ -267,11 +298,13 @@ impl Prototype {
                             cx.drop_image(frame.waterfall, None);
                         }
                         source.failed = false;
+                        log::info!("Selected receiver: driver={}", source.receiver.key());
                         source.message = "Press Inspect to read receiver capabilities.".into();
                         cx.notify();
                     }))
             }))
     }
 }
+
 #[cfg(test)]
 mod tests;

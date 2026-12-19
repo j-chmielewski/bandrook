@@ -45,6 +45,7 @@ fn analyze(path: &Path, fft: &dyn Fft<f64>, window: &[f64; FRAME]) -> Result<Opt
     let mut spectrum = [0.; BINS];
     let mut frame = [Complex64::default(); FRAME];
     let mut scratch = vec![Complex64::default(); fft.get_inplace_scratch_len()];
+
     // Count non-muted hops across the whole file, including the final partial FFT
     // frame. Only the first 1000 complete frames contribute to v2's spectrum.
     for start in (0..len).step_by(FRAME) {
@@ -79,6 +80,7 @@ fn analyze(path: &Path, fft: &dyn Fft<f64>, window: &[f64; FRAME]) -> Result<Opt
     if used == 0 || active * HOP * 10 < RATE as usize {
         return Ok(None);
     }
+
     // The norm of the mean unit spectrum rises toward one for stationary tones.
     let length = norm(&spectrum);
     let stability = (100. * length / f64::from(used)).round_ties_even();
@@ -137,6 +139,7 @@ impl Ranking {
             return Ok(removed);
         };
         let mut matches = 0;
+
         // Each pair contributes once to both counts. Even rejected candidates
         // remain evidence of repetition for later arrivals.
         for (old, count) in &mut self.seen {
@@ -184,6 +187,7 @@ fn link_recording(relative: &Path, link: &Path) -> Result<()> {
     )?;
     Ok(())
 }
+
 fn unlink_recording(relative: &Path, link: &Path) -> Result<()> {
     #[cfg(unix)]
     let owned = link.is_symlink() && fs::read_link(link)? == relative;
@@ -208,12 +212,14 @@ fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<(bool, Vec<Stri
         .context("invalid recording name")?;
     let added = rank.selected.contains(name);
     if !added && removed.is_empty() {
+        log::info!("Ranked WAV: file={name} selected=false");
         return Ok((added, removed));
     }
     let links = dir.join("speech");
     if added {
         link_recording(&Path::new("../all").join(name), &links.join(name))?;
     }
+
     // Add new links before publication, and retire only our old links afterwards.
     publish(dir, rank)?;
     for old in &removed {
@@ -233,6 +239,7 @@ fn classify(dir: &Path, rank: &mut Ranking, path: &Path, events: &Events) -> Res
         return update(dir, rank, path).map(|_| ());
     };
     let _ = tx.send(Event::Classifying);
+
     // Publish the delta only after the playlist and its links have been updated.
     match update(dir, rank, path) {
         Ok((selected, withdrawn)) => {
@@ -267,6 +274,7 @@ pub fn start(
                 classify(&dir, &mut rank, &path, &events)?;
                 done.insert(path);
             }
+
             // The archive is stable only after the sender closes. Recover notifications
             // skipped when the bounded queue filled, without re-reading processed audio.
             for entry in fs::read_dir(dir.join("all"))? {
@@ -315,6 +323,7 @@ pub fn review(dir: &Path) -> Result<()> {
             total += 1;
         }
     }
+
     // Stage both outputs before publishing. Relative links survive moving the session.
     let links = tempfile::tempdir_in(dir)?;
     let mut list = tempfile::NamedTempFile::new_in(dir)?;

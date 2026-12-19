@@ -1,12 +1,15 @@
 //! The queue carries native bytes. Only the DSP consumer expands them to complex floats.
 use rustfft::num_complex::Complex32 as C;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Iq {
     Cs8,
     Cu8,
+
     Cs16(f32),
     Cf32,
 }
+
 impl Iq {
     pub fn width(self) -> usize {
         match self {
@@ -15,6 +18,7 @@ impl Iq {
             Self::Cf32 => 8,
         }
     }
+
     pub fn append(self, bytes: &[u8], out: &mut Vec<C>) {
         // A full-scale carrier has amplitude 128 in the scanner and spectrum view.
         match self {
