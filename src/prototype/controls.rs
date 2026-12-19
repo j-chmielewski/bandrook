@@ -124,7 +124,7 @@ impl Prototype {
 
     fn stepper(&self, field: Field, direction: i8, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.mode == Mode::Idle
-            && (self.source.is_none() || matches!(field, Field::Threshold | Field::Channels));
+            && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
         div()
             .id((if direction < 0 { "less" } else { "more" }, field as usize))
             .text_center()
@@ -151,14 +151,18 @@ impl Prototype {
 
     fn field(&self, field: Field, cx: &mut Context<Self>) -> Div {
         let enabled = self.mode == Mode::Idle
-            && (self.source.is_none() || matches!(field, Field::Threshold | Field::Channels));
+            && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
         let edit = self.editing.as_ref().filter(|(f, _)| *f == field);
         let value = match edit {
             Some((_, s)) if !s.is_empty() => format!("{s}│"),
-            _ if self.source.as_ref().is_some_and(|s| {
-                matches!(field, Field::Lna) && s.gains[0].is_none()
-                    || matches!(field, Field::Vga) && s.gains[1].is_none()
-            }) =>
+            _ if self
+                .source
+                .as_ref()
+                .and_then(|s| s.capture.as_ref())
+                .is_some_and(|s| {
+                    matches!(field, Field::Lna) && s.gains[0].is_none()
+                        || matches!(field, Field::Vga) && s.gains[1].is_none()
+                }) =>
             {
                 "Unknown".into()
             }
@@ -219,6 +223,7 @@ impl Prototype {
         let (name, color) = match self.mode {
             Mode::Idle => ("Scan", ACCENT),
             Mode::Scanning => ("Stop", 0xc83e4a),
+            Mode::Starting if self.source.is_some() => ("Stop", 0xc83e4a),
             Mode::Starting => ("Starting…", EDGE),
             Mode::Stopping => ("Stopping…", EDGE),
         };
@@ -232,11 +237,15 @@ impl Prototype {
                 .bg(rgb(color))
                 .text_color(rgb(0xffffff))
                 .font_weight(FontWeight::SEMIBOLD)
-                .when(matches!(self.mode, Mode::Idle | Mode::Scanning), |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(rgb(if color == ACCENT { 0x6976fa } else { 0xe74854 })))
-                        .on_click(cx.listener(|view, _, _, cx| view.toggle(cx)))
-                })
+                .when(
+                    matches!(self.mode, Mode::Idle | Mode::Scanning)
+                        || (self.mode == Mode::Starting && self.source.is_some()),
+                    |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgb(if color == ACCENT { 0x6976fa } else { 0xe74854 })))
+                            .on_click(cx.listener(|view, _, _, cx| view.toggle(cx)))
+                    },
+                )
                 .when(self.mode == Mode::Idle, |d| d.child("▶"))
                 .when(self.mode == Mode::Scanning, |d| {
                     d.child(div().size(px(10.)).rounded(px(2.)).bg(rgb(TEXT)))

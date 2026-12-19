@@ -13,6 +13,7 @@ pub(super) enum Class {
 
 #[derive(Default)]
 pub(super) struct Activity {
+    pub lost: u64,
     pub recording: usize,
     pub classifying: bool,
     pub failed: bool,
@@ -20,6 +21,7 @@ pub(super) struct Activity {
 impl Activity {
     pub fn apply(&mut self, clips: &mut Vec<Clip>, event: Event) {
         match event {
+            Event::LostSamples(total) => self.lost = total,
             Event::Opened => self.recording += 1,
             Event::Saved {
                 path,
@@ -333,7 +335,11 @@ impl Prototype {
                                 "Simulated clips  ·  No playback".into()
                             })
                             .min_w_0()
-                            .when(self.player.error.is_some(), |s| s.text_color(rgb(RED)))
+                            .when(
+                                self.player.error.is_some()
+                                    || self.source.as_ref().is_some_and(|s| s.failed),
+                                |s| s.text_color(rgb(RED)),
+                            )
                             .truncate(),
                         )
                     }),

@@ -1,7 +1,7 @@
-//! GPUI presentation for synthetic previews and offline SigMF sessions.
+//! GPUI presentation for live reception, SigMF replay and synthetic previews.
 mod audio;
 mod controls;
-mod replay;
+mod receiver;
 mod simulation;
 mod spectrum;
 mod transmissions;
@@ -30,9 +30,20 @@ const AMBER: u32 = 0xf0b232;
 const MONO: &str = "DejaVu Sans Mono";
 const PAD: f32 = 18.;
 
-pub fn run(path: Option<std::path::PathBuf>) -> std::process::ExitCode {
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn run(path: Option<std::path::PathBuf>, synthetic: bool) -> std::process::ExitCode {
     log::debug!("Opening GPUI window: replay={}", path.is_some());
-    let source = match path.map(replay::Source::open).transpose() {
+    if let Err(e) =
+        ctrlc::set_handler(|| INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed))
+    {
+        log::error!("Cannot install shutdown handler: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
+    let source = match (!synthetic)
+        .then(|| receiver::Source::new(path))
+        .transpose()
+    {
         Ok(source) => source,
         Err(e) => {
             log::error!("Cannot open SigMF replay: {e:#}");
@@ -55,7 +66,9 @@ pub fn run(path: Option<std::path::PathBuf>) -> std::process::ExitCode {
                 window_min_size: Some(size(px(740.), px(640.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(
-                        if source.is_some() {
+                        if source.as_ref().is_some_and(|s| s.capture.is_none()) {
+                            "Omniband · HackRF One"
+                        } else if source.is_some() {
                             "Omniband · SigMF replay"
                         } else {
                             "Omniband · Synthetic preview"
@@ -72,10 +85,10 @@ pub fn run(path: Option<std::path::PathBuf>) -> std::process::ExitCode {
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
                 startup_error.set(true);
-                log::error!("Opening prototype: {error:#}");
+                log::error!("Opening Omniband: {error:#}");
                 cx.update(|cx| cx.quit());
             } else {
-                log::info!("Opened GPUI window, radio disabled");
+                log::info!("Opened GPUI window, receiver idle");
             }
         })
         .detach();
@@ -118,7 +131,7 @@ enum Mode {
 }
 
 struct Prototype {
-    source: Option<replay::Source>,
+    source: Option<receiver::Source>,
     player: audio::Player,
     closing: bool,
     focus: FocusHandle,
@@ -141,7 +154,7 @@ struct Prototype {
 }
 
 impl Prototype {
-    fn new(window: &mut Window, cx: &mut Context<Self>, source: Option<replay::Source>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>, source: Option<receiver::Source>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let weak = cx.weak_entity();
@@ -156,7 +169,7 @@ impl Prototype {
             session: 0,
             settings: source
                 .as_ref()
-                .map(replay::Source::settings)
+                .map(receiver::Source::settings)
                 .unwrap_or_default(),
             editing: None,
             error: None,
@@ -191,13 +204,19 @@ impl Prototype {
         view
     }
 
+    fn live(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.capture.is_none())
+    }
+    fn replay(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.capture.is_some())
+    }
     fn close(&mut self, cx: &mut Context<Self>) -> bool {
         self.player.stop();
         if self.source.is_none() || self.mode == Mode::Idle {
             return true;
         }
         self.closing = true;
-        self.toggle_replay(cx);
+        self.toggle_receiver(cx);
         false
     }
     fn request(&self) {
@@ -213,7 +232,7 @@ impl Prototype {
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
         if self.source.is_some() {
-            return self.toggle_replay(cx);
+            return self.toggle_receiver(cx);
         }
         match self.mode {
             Mode::Idle => {
@@ -246,11 +265,15 @@ impl Prototype {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if INTERRUPTED.swap(false, std::sync::atomic::Ordering::Relaxed) && self.close(cx) {
+            cx.quit();
+            return;
+        }
         if self.player.poll() {
             cx.notify();
         }
         if self.source.is_some() {
-            return self.tick_replay(cx);
+            return self.tick_receiver(cx);
         }
         let age = self.since.elapsed().as_millis() as u64;
         match self.mode {
@@ -327,14 +350,22 @@ impl Prototype {
                     .text_color(rgb(0xb9bfff))
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.source.is_some() {
+                    .child(if self.live() {
+                        "HACKRF ONE"
+                    } else if self.replay() {
                         "REPLAY"
                     } else {
                         "SYNTHETIC"
                     }),
             )
             .child(div().flex_1())
-            .child(label(if self.source.is_some() {
+            .child(label(if self.live() {
+                if self.mode == Mode::Idle {
+                    "Receiver idle  ·  USB closed"
+                } else {
+                    "HackRF One  /  RX only"
+                }
+            } else if self.replay() {
                 "SigMF   /   1× · No radio"
             } else {
                 "Prototype   /   No radio · No files"
@@ -358,7 +389,7 @@ impl Prototype {
         let state = match self.mode {
             Mode::Idle => "Idle",
             Mode::Starting => "Starting",
-            Mode::Scanning if self.source.is_some() => "Replaying",
+            Mode::Scanning if self.replay() => "Replaying",
             Mode::Scanning => "Receiving",
             Mode::Stopping => "Stopping",
         };
@@ -385,10 +416,18 @@ impl Prototype {
                 )
             })
             .child(div().flex_1())
-            .child(label(self.source.as_ref().map_or_else(
-                || "IQ drops  0".into(),
-                |s| format!("Duration  {}", clock(s.duration())),
-            )))
+            .child(
+                label(
+                    if let Some(duration) =
+                        self.source.as_ref().and_then(receiver::Source::duration)
+                    {
+                        format!("Duration  {}", clock(duration))
+                    } else {
+                        format!("IQ drops  {}", self.activity.lost)
+                    },
+                )
+                .when(self.activity.lost > 0, |s| s.text_color(rgb(RED))),
+            )
             .child(div().font_family(MONO).child(clock(self.elapsed / 1000)))
     }
 }

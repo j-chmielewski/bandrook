@@ -6,6 +6,14 @@
     pkg-config alsa-lib fontconfig freetype libxkbcommon wayland vulkan-loader
     libxcb libx11 libxext libxi openssl
   ];
+  # GPUI and wgpu use dlopen, so the linker cannot infer these paths.
+  env.NIX_LDFLAGS = pkgs.lib.optionalString pkgs.stdenv.isLinux "-rpath ${pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.wayland pkgs.libxkbcommon ]}";
+  scripts.omniband-gui.exec = ''
+    set -e
+    cd "$DEVENV_ROOT"
+    disk-check
+    exec cargo run --config profile.dev.package.omniband.opt-level=3 --config profile.dev.package.rustfft.opt-level=3 --locked --features gui -- gui "$@"
+  '';
 
   scripts.disk-check.exec = ''
     set -eo pipefail

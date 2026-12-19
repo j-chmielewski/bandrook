@@ -1,3 +1,4 @@
+mod live;
 #[cfg(feature = "gui")]
 mod prototype;
 mod scanner;
@@ -14,9 +15,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{TrySendError, sync_channel},
     },
-    thread,
 };
 
 #[derive(Parser)]
@@ -27,11 +26,14 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Open the synthetic preview or replay SigMF without USB.
+    /// Open the desktop receiver. Only Scan in HackRF mode opens USB.
     Gui {
         /// Replay a 10 MS/s ci8 capture at real time and save a new session.
         #[arg(long)]
         replay: Option<PathBuf>,
+        /// Use a synthetic preview without a radio or files.
+        #[arg(long, conflicts_with = "replay")]
+        synthetic: bool,
     },
     /// Rank a completed 10 MS/s WAV session without opening USB.
     Review { session: PathBuf },
@@ -154,20 +156,24 @@ fn main() -> ExitCode {
     {
         args.insert(1, "scan".into());
     }
+    #[cfg(feature = "gui")]
+    if args.len() == 1 {
+        args.push("gui".into());
+    }
     let cli = Cli::parse_from(args);
-    if let Command::Gui { replay } = cli.command {
+    if let Command::Gui { replay, synthetic } = cli.command {
         #[cfg(feature = "gui")]
         {
             env_logger::Builder::from_env(
                 env_logger::Env::default().default_filter_or("warn,omniband=info"),
             )
             .init();
-            return prototype::run(replay);
+            return prototype::run(replay, synthetic);
         }
         #[cfg(not(feature = "gui"))]
         {
-            let _ = replay;
-            eprintln!("Build with --features gui or run gui-prototype in devenv.");
+            let _ = (replay, synthetic);
+            eprintln!("Build with --features gui or run omniband-gui in devenv.");
             return ExitCode::FAILURE;
         }
     }
@@ -216,50 +222,8 @@ fn live_session(radio: Radio, output: Output, running: &AtomicBool) -> Result<()
         session::check_rate(radio.sample_rate)?;
     }
     session::run(output, |out| {
-        scan(radio, out, running).context("Live scan failed")
+        live::scan(radio, out, running, None)
+            .map(|_| ())
+            .context("Live scan failed")
     })
-}
-fn scan(radio: Radio, output: Output, running: &AtomicBool) -> Result<()> {
-    log::debug!("Starting scan: center_hz={}", radio.center_hz);
-    let mut scanner = output.scanner(radio.center_hz, radio.sample_rate, "recordings/live")?;
-    let mut stream = radio.start()?;
-    let (tx, rx) = sync_channel::<(u64, Vec<u8>)>(8);
-    let worker = thread::spawn(move || -> Result<()> {
-        let mut expected = 0;
-        for (offset, block) in rx {
-            // A missing block breaks phase continuity. Start new recordings after the gap.
-            if offset != expected {
-                log::warn!("Lost {} IQ samples", (offset - expected) / 2);
-                scanner.reset()?;
-            }
-            expected = offset + block.len() as u64;
-            scanner.push(&block)?;
-        }
-        scanner.reset()
-    });
-    let mut offset = 0;
-    let acquisition = (|| -> Result<()> {
-        while running.load(Ordering::Relaxed) {
-            let b = stream.read_sync(BLOCK)?;
-            ensure!(
-                !b.is_empty() && b.len().is_multiple_of(2),
-                "invalid IQ block"
-            );
-            match tx.try_send((offset, b.to_vec())) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => break,
-            }
-            offset += b.len() as u64;
-        }
-        Ok(())
-    })();
-    // Stop USB and close the queue before joining so the worker can finalize WAV headers.
-    drop(stream);
-    drop(tx);
-    worker
-        .join()
-        .map_err(|_| anyhow::anyhow!("DSP worker panicked"))??;
-    acquisition?;
-    log::info!("Finished scan: center_hz={}", radio.center_hz);
-    Ok(())
 }

@@ -125,7 +125,9 @@ impl Prototype {
                 .when(i == 5, |d| d.text_color(rgb(CYAN))),
             );
         }
-        if let Some(frame) = &self.snapshot {
+        if let Some(frame) = &self.snapshot
+            && frame.request.config.center == center
+        {
             let columns = (plot as usize).clamp(2, simulation::WIDTH);
             let mut spikes = div()
                 .absolute()

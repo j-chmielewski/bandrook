@@ -1,6 +1,6 @@
-//! A replay owns its worker until the archive and final selection are complete.
+//! A receiver session owns its worker until the archive and final selection are complete.
 use super::{Mode, Prototype, Request, Settings, Snapshot, simulation};
-use crate::{Output, session, sigmf::Replay};
+use crate::{Output, Radio, live, session, sigmf::Replay};
 use anyhow::{Result, ensure};
 use gpui::Context;
 use std::{
@@ -13,11 +13,16 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-pub(super) struct Source {
+#[derive(Clone)]
+pub(super) struct Capture {
     path: PathBuf,
     pub gains: [Option<u16>; 2],
     center: u64,
     samples: u64,
+}
+pub(super) struct Source {
+    pub capture: Option<Capture>,
+    pub failed: bool,
     pub message: String,
     job: Option<Job>,
 }
@@ -28,47 +33,63 @@ struct Job {
     task: JoinHandle<Result<u64>>,
 }
 impl Source {
-    pub fn open(path: PathBuf) -> Result<Self> {
-        let input = Replay::open(&path)?;
-        ensure!(input.rate == 10_000_000, "GUI replay requires 10 MS/s");
+    pub fn new(path: Option<PathBuf>) -> Result<Self> {
+        let capture = if let Some(path) = path {
+            let input = Replay::open(&path)?;
+            ensure!(input.rate == 10_000_000, "GUI replay requires 10 MS/s");
+            Some(Capture {
+                path,
+                gains: input.gains,
+                center: input.center,
+                samples: input.bytes / 2,
+            })
+        } else {
+            None
+        };
+        let message = if capture.is_some() {
+            "Press Scan to replay from the beginning."
+        } else {
+            "Press Scan to open HackRF One and save recordings."
+        };
         Ok(Self {
-            path,
-            gains: input.gains,
-            center: input.center,
-            samples: input.bytes / 2,
-            message: "Press Scan to replay from the beginning.".into(),
+            capture,
+            failed: false,
+            message: message.into(),
             job: None,
         })
     }
     pub fn settings(&self) -> Settings {
+        let Some(input) = &self.capture else {
+            return Settings::default();
+        };
         Settings {
-            center: self.center as f64 / 1e6,
-            lna: self.gains[0].unwrap_or_default(),
-            vga: self.gains[1].unwrap_or_default(),
+            center: input.center as f64 / 1e6,
+            lna: input.gains[0].unwrap_or_default(),
+            vga: input.gains[1].unwrap_or_default(),
             ..Settings::default()
         }
     }
-    pub fn duration(&self) -> u64 {
-        self.samples / 10_000_000
+    pub fn duration(&self) -> Option<u64> {
+        self.capture.as_ref().map(|c| c.samples / 10_000_000)
     }
     fn start(&mut self, request: Request) -> Result<()> {
+        let capture = self.capture.clone();
+        let kind = if capture.is_some() { "replay" } else { "live" };
+        self.failed = false;
         log::debug!(
-            "Starting GUI replay: path={} session={} threshold_db={} max_channels={}",
-            self.path.display(),
+            "Starting GUI session: kind={kind} session={} threshold_db={} max_channels={}",
             request.session,
             request.config.threshold,
             request.config.channels
         );
-        let path = self.path.clone();
         let settings = request.config;
         let frames = Arc::new(Mutex::new(None));
         let send = frames.clone();
         let running = Arc::new(AtomicBool::new(true));
         let flag = running.clone();
-        let samples = self.samples;
-        let gains = self.gains;
+
         let dir = PathBuf::from(format!(
-            "recordings/replay/gui-{}",
+            "recordings/{kind}/gui-{}",
             jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S-%f")
         ));
         let (tx, events) = std::sync::mpsc::channel();
@@ -81,23 +102,38 @@ impl Source {
             max_channels: settings.channels as u32,
         };
         let task = thread::Builder::new()
-            .name("sigmf-replay".into())
+            .name("receiver".into())
             .spawn(move || {
-                let input = Replay::open(&path)?;
-                ensure!(
-                    input.rate == 10_000_000
-                        && input.bytes / 2 == samples
-                        && input.gains == gains
-                        && input.center == (settings.center * 1e6).round() as u64,
-                    "Capture changed. Reopen the replay."
-                );
+                let input = if let Some(c) = capture {
+                    let input = Replay::open(&c.path)?;
+                    ensure!(
+                        input.rate == 10_000_000
+                            && input.bytes / 2 == c.samples
+                            && input.gains == c.gains
+                            && input.center == c.center,
+                        "Capture changed. Reopen the replay."
+                    );
+                    Some(input)
+                } else {
+                    None
+                };
                 let mut processed = 0;
                 session::archive(output, None, |out| {
                     let (tx, rx) = sync_channel(1);
                     let display = thread::Builder::new()
-                        .name("replay-spectrum".into())
+                        .name("spectrum".into())
                         .spawn(move || simulation::display(rx, send, request))?;
-                    let result = input.play(out, &flag, Some(tx));
+                    let result = if let Some(input) = input {
+                        input.play(out, &flag, Some(tx))
+                    } else {
+                        let radio = Radio {
+                            center_hz: (settings.center * 1e6).round() as u64,
+                            sample_rate: 10_000_000,
+                            lna_gain: settings.lna,
+                            vga_gain: settings.vga,
+                        };
+                        live::scan(radio, out, &flag, Some(tx))
+                    };
                     // The scanner drops the only sender before we join the display worker.
                     display
                         .join()
@@ -118,7 +154,7 @@ impl Source {
     }
     fn stop(&self) {
         if let Some(job) = &self.job {
-            log::debug!("Requesting replay stop: path={}", self.path.display());
+            log::debug!("Requesting receiver stop");
             job.running.store(false, Ordering::Relaxed);
         }
     }
@@ -132,7 +168,7 @@ impl Drop for Source {
     }
 }
 impl Prototype {
-    pub(super) fn toggle_replay(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_receiver(&mut self, cx: &mut Context<Self>) {
         match self.mode {
             Mode::Idle => {
                 if !self.commit_input() {
@@ -156,8 +192,9 @@ impl Prototype {
                 }) {
                     Ok(()) => self.mode = Mode::Starting,
                     Err(e) => {
-                        log::error!("Starting replay worker: {e:#}");
-                        source.message = format!("Replay failed: {e:#}");
+                        log::error!("Starting receiver worker: {e:#}");
+                        source.failed = true;
+                        source.message = format!("Session failed: {e:#}");
                     }
                 }
             }
@@ -169,7 +206,7 @@ impl Prototype {
         }
         cx.notify();
     }
-    pub(super) fn tick_replay(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn tick_receiver(&mut self, cx: &mut Context<Self>) {
         let source = self.source.as_mut().unwrap();
         let Some(job) = source.job.as_ref() else {
             return;
@@ -197,12 +234,14 @@ impl Prototype {
         if finished {
             self.activity.recording = 0;
             self.activity.classifying = false;
-            for clip in &self.clips {
-                log::debug!(
-                    "Replay row: path={} class={:?}",
-                    clip.path.as_ref().unwrap().display(),
-                    clip.class
-                );
+            if source.capture.is_some() {
+                for clip in &self.clips {
+                    log::debug!(
+                        "Replay row: path={} class={:?}",
+                        clip.path.as_ref().unwrap().display(),
+                        clip.class
+                    );
+                }
             }
             let result = source
                 .job
@@ -210,11 +249,15 @@ impl Prototype {
                 .unwrap()
                 .task
                 .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Replay worker panicked")));
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Receiver worker panicked")));
             match result {
                 Ok(samples) => {
                     self.elapsed = samples / 10_000;
-                    let outcome = if samples == source.samples {
+                    let outcome = if source
+                        .capture
+                        .as_ref()
+                        .is_some_and(|c| samples == c.samples)
+                    {
                         "Replay complete"
                     } else {
                         "Stopped"
@@ -222,8 +265,9 @@ impl Prototype {
                     source.message = format!("{outcome}  ·  {}", source.message);
                 }
                 Err(e) => {
-                    log::error!("Replay failed: {e:#}");
-                    source.message = format!("Replay failed: {e:#}");
+                    log::error!("Session failed: {e:#}");
+                    source.failed = true;
+                    source.message = format!("Session failed: {e:#}");
                 }
             }
             self.mode = Mode::Idle;

@@ -93,6 +93,7 @@ pub struct Scanner {
     history: VecDeque<Vec<C>>,
     power: Vec<f32>,
     channels: Vec<Channel>,
+    origin: u64,
     frame: u64,
     period: u64,
     seq: u64,
@@ -121,6 +122,7 @@ impl Scanner {
             history: VecDeque::new(),
             power: vec![0.; n],
             channels: vec![],
+            origin: 0,
             frame: 0,
             period: (fs as u64 * 20 / 1000 / (n as u64 / 2)).max(1),
             seq: 0,
@@ -130,6 +132,10 @@ impl Scanner {
         })
     }
     pub fn reset(&mut self) -> Result<()> {
+        self.resume_at(0)
+    }
+    pub fn resume_at(&mut self, origin: u64) -> Result<()> {
+        self.origin = origin;
         for ch in self.channels.drain(..) {
             ch.finish(&self.events, &mut self.completed)?;
         }
@@ -198,7 +204,8 @@ impl Scanner {
             })
             .collect();
         Spectrum {
-            millis: (self.frame + 1) * (self.n as u64 / 2) * 1000 / u64::from(self.fs),
+            millis: (self.origin + (self.frame + 1) * (self.n as u64 / 2)) * 1000
+                / u64::from(self.fs),
             levels,
             markers: self
                 .channels
@@ -281,7 +288,8 @@ impl Scanner {
             let file =
                 File::create_new(&path).with_context(|| format!("creating {}", path.display()))?;
             // The first saved hop predates detection by the buffered pre-roll.
-            let start_sample = (self.frame - self.history.len() as u64) * (self.n as u64 / 2);
+            let start_sample =
+                self.origin + (self.frame - self.history.len() as u64) * (self.n as u64 / 2);
             let mut c = Channel {
                 id: self.seq,
                 hz,

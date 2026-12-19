@@ -12,6 +12,7 @@ use std::{
 pub type Events = Option<std::sync::mpsc::Sender<Event>>;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub enum Event {
+    LostSamples(u64),
     Opened,
     Saved {
         path: PathBuf,
