@@ -46,7 +46,7 @@ fn verify_pair(
         bytes.extend([z.re as i8 as u8, z.im as i8 as u8]);
     }
     for b in bytes.chunks(8192) {
-        scan.push(b)?;
+        scan.push(b, crate::iq::Iq::Cs8)?;
     }
     scan.reset()?;
     let paths = fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -102,7 +102,7 @@ fn test_stronger_sideband_does_not_shift_the_recorded_carrier() -> Result<()> {
             (60. * phase.sin()).round() as i8 as u8,
         ]);
     }
-    scan.push(&bytes)?;
+    scan.push(&bytes, crate::iq::Iq::Cs8)?;
     scan.reset()?;
     assert!(fs::read_dir(folder.path())?.any(|file| {
         file.unwrap()
@@ -121,7 +121,7 @@ fn test_display_preserves_shifted_peak_without_waiting_for_renderer() -> Result<
     scan.spectrum = Some(tx);
     // A quarter turn per sample places the tone 2.5 MHz above DC.
     let iq = [8, 0, 0, 8, 248, 0, 0, 248].repeat(125_000);
-    scan.push(&iq)?;
+    scan.push(&iq, crate::iq::Iq::Cs8)?;
     assert!(scan.frame >= 2 * scan.period);
     let frame = rx.try_recv()?;
     assert_eq!(frame.millis, 20);

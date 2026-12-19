@@ -1,4 +1,4 @@
-//! Incremental v2 ranking for live and archived 10 MS/s sessions.
+//! Incremental v2 ranking for live and archived 19531 Hz sessions.
 use crate::session::{Event, Events};
 use anyhow::{Context, Result, ensure};
 use rustfft::{Fft, FftPlanner, num_complex::Complex64};
@@ -10,7 +10,7 @@ use std::{
 };
 use std::{f64::consts::TAU, fs, io::Write, path::Path};
 
-const RATE: u32 = 19_531;
+use crate::resample::RATE;
 const FRAME: usize = 512;
 const HOP: usize = 16;
 const BINS: usize = FRAME / 2 + 1;

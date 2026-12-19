@@ -17,7 +17,6 @@ use transmissions::Clip;
 
 const BG: u32 = 0x1e1f22;
 const PANEL: u32 = 0x2b2d31;
-const SURFACE: u32 = 0x313338;
 const HOVER: u32 = 0x383a40;
 const EDGE: u32 = 0x414349;
 const TEXT: u32 = 0xf2f3f5;

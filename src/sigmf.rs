@@ -1,4 +1,5 @@
-//! Bounded capture and replay of single-frequency, interleaved signed 8-bit IQ.
+//! Bounded capture and replay of single-frequency, interleaved IQ.
+use crate::iq::Iq;
 use crate::{BLOCK, Output, Radio};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -25,7 +26,10 @@ pub fn capture(radio: &Radio, seconds: u32, base: &Path, running: &AtomicBool) -
     save(radio, seconds, base, |dest| {
         // Open USB only after checking disk space and output collisions.
         if stream.is_none() {
-            stream = Some(radio.start()?);
+            ensure!(running.load(Ordering::Relaxed), "capture interrupted");
+            let rx = radio.start()?;
+            ensure!(rx.format() == Iq::Cs8, "Capture requires CS8");
+            stream = Some(rx);
         }
         ensure!(running.load(Ordering::Relaxed), "capture interrupted");
         let b = stream
@@ -110,13 +114,17 @@ fn save(
 }
 pub struct Replay {
     data: File,
-    pub bytes: u64,
+    bytes: u64,
+    pub format: Iq,
     pub center: u64,
     pub rate: u32,
     #[cfg(feature = "gui")]
     pub gains: [Option<u16>; 2],
 }
 impl Replay {
+    pub fn samples(&self) -> u64 {
+        self.bytes / self.format.width() as u64
+    }
     pub fn open(path: &Path) -> Result<Self> {
         log::debug!("Starting replay: path={}", path.display());
         ensure!(
@@ -126,13 +134,20 @@ impl Replay {
         let doc: Value = serde_json::from_reader(File::open(path)?.take(1024 * 1024))?;
         let g = &doc["global"];
         let captures = doc["captures"].as_array().context("missing captures")?;
+        let format = match g["core:datatype"].as_str() {
+            Some("ci8") => Iq::Cs8,
+            Some("cu8") => Iq::Cu8,
+            Some("ci16_le") => Iq::Cs16(32768.),
+            Some("cf32_le") => Iq::Cf32,
+            _ => anyhow::bail!("Expected ci8, cu8, ci16_le or cf32_le"),
+        };
+        let width = format.width() as u64;
         ensure!(
-            g["core:datatype"] == "ci8"
-                && captures.len() == 1
+            captures.len() == 1
                 && captures[0]["core:sample_start"] == 0
                 && g.get("core:dataset").is_none()
                 && g.get("core:num_channels").is_none_or(|n| n == 1),
-            "expected one ci8 channel and one capture from sample zero"
+            "expected one IQ channel and one capture from sample zero"
         );
         let center = captures[0]["core:frequency"]
             .as_u64()
@@ -149,13 +164,15 @@ impl Replay {
         let left = data.metadata()?.len();
         ensure!(
             left > 0
-                && left.is_multiple_of(2)
-                && g.get("omniband:sample_count").is_none_or(|n| n == left / 2),
+                && left.is_multiple_of(width)
+                && g.get("omniband:sample_count")
+                    .is_none_or(|n| n == left / width),
             "inconsistent IQ length"
         );
         Ok(Replay {
             data,
             bytes: left,
+            format,
             center,
             rate: rate as u32,
             #[cfg(feature = "gui")]
@@ -180,12 +197,13 @@ impl Replay {
             while left > 0 && running.load(Ordering::Relaxed) {
                 let size = left.min(BLOCK as u64) as usize;
                 self.data.read_exact(&mut buf[..size])?;
-                scanner.push(&buf[..size])?;
+                scanner.push(&buf[..size], self.format)?;
                 left -= size as u64;
                 if paced {
                     // Absolute sample time includes DSP and disk time. Late blocks never skip IQ.
                     let due = std::time::Duration::from_secs_f64(
-                        (self.bytes - left) as f64 / (2. * self.rate as f64),
+                        (self.bytes - left) as f64
+                            / (self.format.width() as f64 * self.rate as f64),
                     );
                     std::thread::sleep(due.saturating_sub(start.elapsed()));
                 }
@@ -198,17 +216,17 @@ impl Replay {
         closed?;
         log::info!(
             "Replay ended: samples={} elapsed_s={:.3} eof={}",
-            (self.bytes - left) / 2,
+            (self.bytes - left) / self.format.width() as u64,
             start.elapsed().as_secs_f64(),
             left == 0
         );
-        Ok((self.bytes - left) / 2)
+        Ok((self.bytes - left) / self.format.width() as u64)
     }
 }
 
 pub fn replay(path: &Path, output: Output, running: &AtomicBool) -> Result<()> {
     let input = Replay::open(path)?;
-    let samples = input.bytes / 2;
+    let samples = input.samples();
     ensure!(
         input.play(output, running, None)? == samples,
         "replay interrupted"

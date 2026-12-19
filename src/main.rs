@@ -1,6 +1,8 @@
+mod iq;
 mod live;
 #[cfg(feature = "gui")]
 mod prototype;
+mod resample;
 mod scanner;
 mod session;
 mod sigmf;
@@ -30,7 +32,7 @@ struct Cli {
 enum Command {
     /// Open the desktop receiver. Only Scan in HackRF mode opens USB.
     Gui {
-        /// Replay a 10 MS/s ci8 capture at real time and save a new session.
+        /// Replay a SigMF capture at real time and save a new session.
         #[arg(long)]
         replay: Option<PathBuf>,
         /// Use a synthetic preview without a radio or files.
@@ -40,7 +42,7 @@ enum Command {
         #[arg(long,value_enum,default_value_t=Backend::Native,conflicts_with_all=["synthetic","replay"])]
         backend: Backend,
     },
-    /// Rank a completed 10 MS/s WAV session without opening USB.
+    /// Rank a completed 19531 Hz WAV session without opening USB.
     Review { session: PathBuf },
     /// Scan live HackRF IQ for active narrowband channels.
     Scan {
@@ -92,7 +94,7 @@ struct Output {
     events: session::Events,
     #[arg(skip)]
     completed: Option<std::sync::mpsc::SyncSender<PathBuf>>,
-    /// Create a new session with all/, speech/ and speech.m3u (10 MS/s only).
+    /// Create a new session with all/, speech/ and speech.m3u.
     #[arg(long, requires = "output_dir")]
     speech: bool,
     /// WAV destination. Defaults to recordings/live for scan or recordings/replay for replay.
@@ -106,9 +108,6 @@ struct Output {
 }
 impl Output {
     fn scanner(self, center: u64, rate: u32, default_dir: &str) -> Result<Scanner> {
-        if self.speech {
-            session::check_rate(rate)?;
-        }
         ensure!(
             self.threshold_db.is_finite() && self.threshold_db > 0.,
             "threshold must be positive"
@@ -241,9 +240,6 @@ fn run(command: Command) -> Result<()> {
     }
 }
 fn live_session(radio: Radio, output: Output, running: &AtomicBool) -> Result<()> {
-    if output.speech {
-        session::check_rate(radio.sample_rate)?;
-    }
     session::run(output, |out| {
         live::scan(radio, out, running, None)
             .map(|_| ())

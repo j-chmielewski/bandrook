@@ -1,4 +1,5 @@
 //! Shared live acquisition. USB owns the producer, while DSP drains accepted IQ before exit.
+use crate::iq::Iq;
 use crate::{
     BLOCK, Output, Radio, Scanner,
     scanner::Spectrum,
@@ -14,9 +15,15 @@ use std::{
 };
 
 pub trait Input {
+    fn format(&self) -> Iq {
+        Iq::Cs8
+    }
     fn read(&mut self, limit: usize, running: &AtomicBool) -> Result<&[u8]>;
 }
 impl Input for Box<dyn Input> {
+    fn format(&self) -> Iq {
+        (**self).format()
+    }
     fn read(&mut self, limit: usize, running: &AtomicBool) -> Result<&[u8]> {
         (**self).read(limit, running)
     }
@@ -62,10 +69,11 @@ fn receive<I: Input>(
         return Ok(0);
     }
     let mut stream = open()?;
+    let format = stream.format();
     let (tx, rx) = sync_channel(8);
     let worker = thread::Builder::new()
         .name("live-dsp".into())
-        .spawn(move || process(&mut scanner, rx))?;
+        .spawn(move || process(&mut scanner, format, rx))?;
     let result = acquire(&mut stream, running, &tx, &events);
     // Release USB before waiting for pending audio writes, including on read errors.
     drop(stream);
@@ -88,18 +96,19 @@ fn acquire(
     tx: &SyncSender<Block>,
     events: &Events,
 ) -> Result<u64> {
+    let width = stream.format().width();
     let mut offset = 0;
     let mut lost = 0;
     while running.load(Ordering::Relaxed) {
-        let b = stream.read(BLOCK, running)?;
+        let b = stream.read(BLOCK / 2 * width, running)?;
         if b.is_empty() && !running.load(Ordering::Relaxed) {
             break;
         }
         ensure!(
-            !b.is_empty() && b.len().is_multiple_of(2),
+            !b.is_empty() && b.len().is_multiple_of(width),
             "Invalid IQ block"
         );
-        let samples = b.len() as u64 / 2;
+        let samples = (b.len() / width) as u64;
         match tx.try_send((offset, b.to_vec())) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
@@ -118,7 +127,11 @@ fn acquire(
     }
     Ok(offset)
 }
-fn process(scanner: &mut Scanner, blocks: impl IntoIterator<Item = Block>) -> Result<()> {
+fn process(
+    scanner: &mut Scanner,
+    format: Iq,
+    blocks: impl IntoIterator<Item = Block>,
+) -> Result<()> {
     let mut expected = 0;
     for (offset, block) in blocks {
         // Missing IQ breaks phase continuity. Keep the session clock across the reset.
@@ -126,8 +139,8 @@ fn process(scanner: &mut Scanner, blocks: impl IntoIterator<Item = Block>) -> Re
             log::warn!("IQ gap: {} samples", offset - expected);
             scanner.resume_at(offset)?;
         }
-        expected = offset + block.len() as u64 / 2;
-        if let Err(e) = scanner.push(&block) {
+        expected = offset + (block.len() / format.width()) as u64;
+        if let Err(e) = scanner.push(&block, format) {
             if let Err(close) = scanner.reset() {
                 log::error!("Closing WAV after DSP failure: {close:#}");
             }

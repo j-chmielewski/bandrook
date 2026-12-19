@@ -1,6 +1,6 @@
 //! A speech session owns a fresh archive and ranks each finalized WAV in the background.
 use crate::{Output, speech};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -91,12 +91,4 @@ pub fn archive(
         .map_err(|_| anyhow::anyhow!("speech worker panicked"))?
         .with_context(|| format!("ranking {}", dir.display()))?;
     result
-}
-
-pub fn check_rate(rate: u32) -> Result<()> {
-    ensure!(
-        rate == 10_000_000,
-        "speech v2 requires --sample-rate 10000000"
-    );
-    Ok(())
 }

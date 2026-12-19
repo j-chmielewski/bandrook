@@ -18,6 +18,8 @@ pub(super) struct Capture {
     path: PathBuf,
     pub gains: [Option<u16>; 2],
     center: u64,
+    rate: u32,
+    format: crate::iq::Iq,
     samples: u64,
 }
 pub(super) struct Source {
@@ -37,12 +39,14 @@ impl Source {
     pub fn new(path: Option<PathBuf>, backend: crate::Backend) -> Result<Self> {
         let capture = if let Some(path) = path {
             let input = Replay::open(&path)?;
-            ensure!(input.rate == 10_000_000, "GUI replay requires 10 MS/s");
+
             Some(Capture {
                 path,
                 gains: input.gains,
+                rate: input.rate,
                 center: input.center,
-                samples: input.bytes / 2,
+                format: input.format,
+                samples: input.samples(),
             })
         } else {
             None
@@ -65,6 +69,7 @@ impl Source {
             return Settings::default();
         };
         Settings {
+            rate: input.rate,
             center: input.center as f64 / 1e6,
             lna: input.gains[0].unwrap_or_default(),
             vga: input.gains[1].unwrap_or_default(),
@@ -72,7 +77,7 @@ impl Source {
         }
     }
     pub fn duration(&self) -> Option<u64> {
-        self.capture.as_ref().map(|c| c.samples / 10_000_000)
+        self.capture.as_ref().map(|c| c.samples / u64::from(c.rate))
     }
     fn start(&mut self, request: Request) -> Result<()> {
         let backend = self.backend;
@@ -110,8 +115,9 @@ impl Source {
                 let input = if let Some(c) = capture {
                     let input = Replay::open(&c.path)?;
                     ensure!(
-                        input.rate == 10_000_000
-                            && input.bytes / 2 == c.samples
+                        input.rate == c.rate
+                            && input.format == c.format
+                            && input.samples() == c.samples
                             && input.gains == c.gains
                             && input.center == c.center,
                         "Capture changed. Reopen the replay."
@@ -132,7 +138,7 @@ impl Source {
                         let radio = Radio {
                             backend,
                             center_hz: (settings.center * 1e6).round() as u64,
-                            sample_rate: 10_000_000,
+                            sample_rate: settings.rate,
                             lna_gain: settings.lna,
                             vga_gain: settings.vga,
                         };
@@ -256,7 +262,7 @@ impl Prototype {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Receiver worker panicked")));
             match result {
                 Ok(samples) => {
-                    self.elapsed = samples / 10_000;
+                    self.elapsed = samples * 1000 / u64::from(self.settings.rate);
                     let outcome = if source
                         .capture
                         .as_ref()

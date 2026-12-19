@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Field {
     Center,
+    Rate,
     Lna,
     Vga,
     Threshold,
@@ -13,6 +14,7 @@ impl Field {
     fn name(self) -> &'static str {
         match self {
             Self::Center => "Center frequency",
+            Self::Rate => "Sample rate",
             Self::Lna => "LNA gain",
             Self::Vga => "VGA gain",
             Self::Threshold => "Threshold",
@@ -22,6 +24,7 @@ impl Field {
     pub(super) fn value(self, s: Settings) -> f64 {
         match self {
             Self::Center => s.center,
+            Self::Rate => s.rate as f64 / 1e6,
             Self::Lna => s.lna as f64,
             Self::Vga => s.vga as f64,
             Self::Threshold => s.threshold,
@@ -32,6 +35,7 @@ impl Field {
         match self {
             Self::Center => format!("{:.3} MHz", s.center),
             Self::Channels => s.channels.to_string(),
+            Self::Rate => format!("{} MS/s", self.value(s)),
             _ => format!("{} dB", self.value(s)),
         }
     }
@@ -45,6 +49,8 @@ impl Field {
     }
     pub(super) fn apply(self, s: &mut Settings, n: f64) -> Result<(), &'static str> {
         match self {
+            Self::Rate if (2.0..=20.).contains(&n) => s.rate = (n * 1e6).round() as u32,
+            Self::Rate => return Err("Rate: 2 to 20 MS/s"),
             Self::Center if (1.0..=6000.).contains(&n) => s.center = (n * 1000.).round() / 1000.,
             Self::Lna if (0.0..=40.).contains(&n) && n % 8. == 0. => s.lna = n as u16,
             Self::Vga if (0.0..=62.).contains(&n) && n % 2. == 0. => s.vga = n as u16,
@@ -124,6 +130,7 @@ impl Prototype {
 
     fn stepper(&self, field: Field, direction: i8, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.mode == Mode::Idle
+            && (field != Field::Rate || self.live())
             && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
         div()
             .id((if direction < 0 { "less" } else { "more" }, field as usize))
@@ -151,6 +158,7 @@ impl Prototype {
 
     fn field(&self, field: Field, cx: &mut Context<Self>) -> Div {
         let enabled = self.mode == Mode::Idle
+            && (field != Field::Rate || self.live())
             && (!self.replay() || matches!(field, Field::Threshold | Field::Channels));
         let edit = self.editing.as_ref().filter(|(f, _)| *f == field);
         let value = match edit {
@@ -271,24 +279,7 @@ impl Prototype {
                     .items_end()
                     .gap_3()
                     .child(self.field(Field::Center, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .w(px(104.))
-                            .child(label("Sample rate"))
-                            .child(
-                                row()
-                                    .h(px(36.))
-                                    .justify_center()
-                                    .bg(rgb(SURFACE))
-                                    .rounded_md()
-                                    .font_family(MONO)
-                                    .text_color(rgb(MUTED))
-                                    .child("10 MS/s"),
-                            ),
-                    )
+                    .child(self.field(Field::Rate, cx))
                     .when(!compact, |d| d.children(fields(cx)))
                     .child(self.scan_button(cx)),
             )

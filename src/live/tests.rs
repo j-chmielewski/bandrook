@@ -122,6 +122,7 @@ fn test_gap_splits_wav_without_rewinding_spectrum_or_recording_time() -> Result<
     scanner.events = Some(send);
     process(
         &mut scanner,
+        Iq::Cs8,
         [(0, tone().repeat(4)), (20_000_000, tone().repeat(4))],
     )?;
     let starts = events

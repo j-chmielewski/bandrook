@@ -27,15 +27,17 @@ struct Channel {
     prev: C,
     dc: f32,
     squelch_power: f32,
+    audio: crate::resample::Converter,
     w: Writer,
 }
 impl Channel {
     fn finish(
-        self,
+        mut self,
         events: &crate::session::Events,
         completed: &mut Option<SyncSender<PathBuf>>,
     ) -> Result<()> {
         log::debug!("Finalizing recording: {}", self.path.display());
+        self.audio.drain(true, |v| self.w.write_sample(v))?;
         let seconds = self.w.duration() as f32 / self.w.spec().sample_rate as f32;
         self.w
             .finalize()
@@ -86,6 +88,7 @@ pub struct Scanner {
     max: usize,
     n: usize,
     m: usize,
+    audio: crate::resample::Plan,
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
@@ -113,6 +116,7 @@ impl Scanner {
             max,
             n,
             m,
+            audio: crate::resample::Plan::new(fs, n),
             fft: p.plan_fft_forward(n),
             ifft: p.plan_fft_inverse(m),
             window: (0..n)
@@ -145,14 +149,8 @@ impl Scanner {
         self.frame = 0;
         Ok(())
     }
-    pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
-        self.input.extend(
-            bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| C::new(p[0] as i8 as f32, p[1] as i8 as f32)),
-        );
+    pub fn push(&mut self, bytes: &[u8], format: crate::iq::Iq) -> Result<()> {
+        format.append(bytes, &mut self.input);
         let mut pos = 0;
         while pos + self.n <= self.input.len() {
             let mut s: Vec<_> = self.input[pos..pos + self.n]
@@ -283,7 +281,7 @@ impl Scanner {
             self.seq += 1;
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
             let path = self.dir.join(format!("{stamp}-{hz}Hz-{}.wav", self.seq));
-            let rate = (bw * self.m as f32).round() as u32;
+
             log::debug!("Opening recording: {}", path.display());
             let file =
                 File::create_new(&path).with_context(|| format!("creating {}", path.display()))?;
@@ -304,11 +302,12 @@ impl Scanner {
                 // to the gate bandwidth and one frame, allowing for noise fluctuations.
                 squelch_power: 6. * floor * (2 * gate_radius(bw) + 1) as f32 / self.period as f32,
                 tail: vec![C::default(); self.m / 2],
+                audio: self.audio.channel(),
                 w: WavWriter::new(
                     BufWriter::new(file),
                     WavSpec {
                         channels: 1,
-                        sample_rate: rate,
+                        sample_rate: crate::resample::RATE,
                         bits_per_sample: 16,
                         sample_format: SampleFormat::Int,
                     },
@@ -396,9 +395,7 @@ fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) ->
         c.tail.fill(C::default());
         c.prev = C::default();
         c.dc = 0.;
-        for _ in 0..m / 2 {
-            c.w.write_sample(0i16)?;
-        }
+        c.audio.push([0; 16], |v| c.w.write_sample(v))?;
         return Ok(());
     }
     let mut x = [C::default(); 32];
@@ -420,6 +417,7 @@ fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) ->
         *v = s[(c.bin as isize + d) as usize] * (sign * gain);
     }
     ifft.process(&mut x);
+    let mut hop = [0; 16];
     for i in 0..m / 2 {
         let z = x[i] + c.tail[i];
         c.tail[i] = x[i + m / 2];
@@ -429,8 +427,9 @@ fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) ->
         c.dc += (2. * PI * 40. / (bw * m as f32)) * (phase - c.dc);
         let pcm =
             ((phase - c.dc) * bw * m as f32 / (2. * PI * 5000.) * 16000.).clamp(-32767., 32767.);
-        c.w.write_sample(pcm as i16)?;
+        hop[i] = pcm as i16;
     }
+    c.audio.push(hop, |v| c.w.write_sample(v))?;
     Ok(())
 }
 

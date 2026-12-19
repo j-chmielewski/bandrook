@@ -68,6 +68,7 @@ impl Prototype {
         let split = top + fft;
         let waterfall = split + 24.;
         let center = self.settings.center;
+        let span = f64::from(self.settings.rate) / 1e6;
         let mut body = div()
             .id("spectrum")
             .relative()
@@ -115,7 +116,7 @@ impl Prototype {
                     .h(px(fft))
                     .bg(rgb(if i == 5 { 0x4d5576 } else { GRID })),
             );
-            let text = format!("{:.3}", center + f64::from(i) - 5.);
+            let text = format!("{:.3}", center + span * (f64::from(i) / 10. - 0.5));
             body = body.child(
                 scale(
                     text.clone(),
@@ -196,7 +197,7 @@ impl Prototype {
                         .text_size(px(12.))
                         .child(format!(
                             "{:.4} MHz",
-                            center + 10. * f64::from(fraction) - 5.
+                            center + span * (f64::from(fraction) - 0.5)
                         )),
                 );
         }
