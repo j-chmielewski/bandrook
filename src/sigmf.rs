@@ -1,0 +1,160 @@
+//! Bounded capture and replay of single-frequency, interleaved signed 8-bit IQ.
+use crate::{BLOCK, Output, Radio};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tempfile::NamedTempFile;
+
+pub fn check_space(dir: &Path, bytes: u64) -> Result<()> {
+    let stat = rustix::fs::statvfs(dir)?;
+    let free = stat.f_bavail.saturating_mul(stat.f_frsize);
+    ensure!(
+        free >= bytes + 10 * (1 << 30),
+        "insufficient space in {} for {bytes} bytes plus 10 GiB reserve",
+        dir.display()
+    );
+    Ok(())
+}
+
+pub fn capture(radio: &Radio, seconds: u32, base: &Path, running: &AtomicBool) -> Result<()> {
+    let mut stream = None;
+    save(radio, seconds, base, |dest| {
+        // Open USB only after checking disk space and output collisions.
+        if stream.is_none() {
+            stream = Some(radio.start()?);
+        }
+        ensure!(running.load(Ordering::Relaxed), "capture interrupted");
+        let b = stream
+            .as_mut()
+            .context("missing RX stream")?
+            .read_sync(dest.len())?;
+        dest[..b.len()].copy_from_slice(b);
+        Ok(b.len())
+    })
+}
+fn save(
+    radio: &Radio,
+    seconds: u32,
+    base: &Path,
+    mut read: impl FnMut(&mut [u8]) -> Result<usize>,
+) -> Result<()> {
+    log::debug!(
+        "Starting capture: path={} duration_s={seconds}",
+        base.display()
+    );
+    ensure!(
+        base.file_name().is_some() && base.extension().is_none(),
+        "use a capture name without an extension"
+    );
+    let dir = base
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let data = base.with_extension("sigmf-data");
+    let meta = base.with_extension("sigmf-meta");
+    ensure!(
+        !data.try_exists()? && !meta.try_exists()?,
+        "capture already exists"
+    );
+    let samples = u64::from(seconds) * u64::from(radio.sample_rate);
+    let mut remaining = 2 * samples;
+    check_space(dir, remaining + 4096)?;
+    let mut tmp = NamedTempFile::new_in(dir)?;
+    let mut buf = vec![0; BLOCK];
+    let mut budget = 0;
+    while remaining > 0 {
+        // Recheck the reserve as other processes can consume space during a recording.
+        if budget == 0 {
+            check_space(dir, remaining + 4096)?;
+            budget = 64 * 1024 * 1024;
+        }
+        let size = remaining.min(BLOCK as u64).min(budget) as usize;
+        let n = read(&mut buf[..size])?;
+        ensure!(
+            n > 0 && n <= size && n.is_multiple_of(2),
+            "invalid IQ block"
+        );
+        tmp.write_all(&buf[..n])?;
+        remaining -= n as u64;
+        budget -= n as u64;
+    }
+    let doc = json!({
+        "global": {
+            "core:datatype": "ci8", "core:sample_rate": radio.sample_rate,
+            "core:version": "1.0.0", "core:hw": "HackRF One", "core:recorder": "omniband",
+            "core:extensions": [{"name":"omniband", "version":"1.0.0", "optional":true}],
+            "omniband:sample_count": samples,
+            "omniband:lna_db": radio.lna_gain, "omniband:vga_db": radio.vga_gain
+        },
+        "captures": [{"core:sample_start":0, "core:frequency":radio.center_hz}],
+        "annotations": []
+    });
+    let mut header = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut header, &doc)?;
+    // Publish metadata last so replay never sees a partial data file. Never replace another run.
+    tmp.as_file().sync_all()?;
+    header.as_file().sync_all()?;
+    tmp.persist_noclobber(&data)?;
+    if let Err(e) = header.persist_noclobber(&meta) {
+        fs::remove_file(&data)?;
+        return Err(e.into());
+    }
+    log::info!("Saved capture: path={} samples={samples}", meta.display());
+    Ok(())
+}
+pub fn replay(path: &Path, output: Output, running: &AtomicBool) -> Result<()> {
+    log::debug!("Starting replay: path={}", path.display());
+    ensure!(
+        path.extension().is_some_and(|ext| ext == "sigmf-meta"),
+        "expected .sigmf-meta"
+    );
+    let doc: Value = serde_json::from_reader(File::open(path)?.take(1024 * 1024))?;
+    let g = &doc["global"];
+    let captures = doc["captures"].as_array().context("missing captures")?;
+    ensure!(
+        g["core:datatype"] == "ci8"
+            && captures.len() == 1
+            && captures[0]["core:sample_start"] == 0
+            && g.get("core:dataset").is_none()
+            && g.get("core:num_channels").is_none_or(|n| n == 1),
+        "expected one ci8 channel and one capture from sample zero"
+    );
+    let center = captures[0]["core:frequency"]
+        .as_u64()
+        .context("missing integer frequency")?;
+    let rate = g["core:sample_rate"]
+        .as_u64()
+        .context("missing integer sample rate")?;
+    ensure!(
+        (2_000_000..=20_000_000).contains(&rate) && (1_000_000..=6_000_000_000).contains(&center),
+        "unsupported radio settings"
+    );
+    let mut data = File::open(path.with_extension("sigmf-data"))?;
+    let mut left = data.metadata()?.len();
+    ensure!(
+        left > 0
+            && left.is_multiple_of(2)
+            && g.get("omniband:sample_count").is_none_or(|n| n == left / 2),
+        "inconsistent IQ length"
+    );
+    let mut scanner = output.scanner(center, rate as u32, "recordings/replay")?;
+    let mut buf = vec![0; BLOCK];
+    while left > 0 && running.load(Ordering::Relaxed) {
+        let size = left.min(BLOCK as u64) as usize;
+        data.read_exact(&mut buf[..size])?;
+        scanner.push(&buf[..size])?;
+        left -= size as u64;
+    }
+    scanner.reset()?;
+    ensure!(left == 0, "replay interrupted");
+    log::info!("Finished replay: path={}", path.display());
+    Ok(())
+}
+#[cfg(test)]
+mod tests;

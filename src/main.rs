@@ -1,10 +1,12 @@
 mod scanner;
-use anyhow::{Result, ensure};
-use clap::Parser;
+mod sigmf;
+use anyhow::{Context, Result, ensure};
+use clap::{Args, Parser, Subcommand};
 use scanner::Scanner;
 use seify_hackrfone::{Config, HackRf};
 use std::{
     path::PathBuf,
+    process::ExitCode,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,71 +15,159 @@ use std::{
     thread,
 };
 
-/// Record active narrowband channels as mono FM audio, without retuning.
 #[derive(Parser)]
-struct Args {
-    #[arg(long, value_parser=clap::value_parser!(u64).range(1_000_000..=6_000_000_000))]
+#[command(about = "Scan narrowband FM or record and replay HackRF IQ.")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Scan live HackRF IQ for active narrowband channels.
+    Scan {
+        #[command(flatten)]
+        radio: Radio,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Save a bounded recording as a SigMF pair. Supply a path without a suffix.
+    Capture {
+        #[command(flatten)]
+        radio: Radio,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=60))]
+        duration: u32,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Process a local Omniband .sigmf-meta file without opening a radio.
+    Replay {
+        input: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+}
+#[derive(Args)]
+struct Radio {
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1_000_000..=6_000_000_000))]
     center_hz: u64,
-    #[arg(long, default_value="8000000", value_parser=clap::value_parser!(u32).range(2_000_000..=20_000_000))]
+    #[arg(long, default_value = "8000000", value_parser = clap::value_parser!(u32).range(2_000_000..=20_000_000))]
     sample_rate: u32,
-    #[arg(long, default_value = "recordings")]
-    output_dir: PathBuf,
-    /// Peak power above local noise floor (dB).
+    /// IF gain in dB, in steps of 8.
+    #[arg(long, default_value = "16", value_parser = clap::value_parser!(u16).range(0..=40))]
+    lna_gain: u16,
+    /// Baseband gain in dB, in steps of 2.
+    #[arg(long, default_value = "16", value_parser = clap::value_parser!(u16).range(0..=62))]
+    vga_gain: u16,
+}
+#[derive(Args)]
+struct Output {
+    /// WAV destination. Defaults to recordings/live for scan or recordings/replay for replay.
+    #[arg(long)]
+    output_dir: Option<PathBuf>,
+    /// Peak power above local noise floor in dB.
     #[arg(long, default_value = "12")]
     threshold_db: f32,
-    #[arg(long,default_value="4", value_parser=clap::value_parser!(u32).range(1..=32))]
+    #[arg(long, default_value = "4", value_parser = clap::value_parser!(u32).range(1..=32))]
     max_channels: u32,
 }
-fn main() -> std::process::ExitCode {
+impl Output {
+    fn scanner(self, center: u64, rate: u32, default_dir: &str) -> Result<Scanner> {
+        ensure!(
+            self.threshold_db.is_finite() && self.threshold_db > 0.,
+            "threshold must be positive"
+        );
+        let dir = self
+            .output_dir
+            .unwrap_or_else(|| PathBuf::from(default_dir));
+        std::fs::create_dir_all(&dir)?;
+        sigmf::check_space(&dir, 0)?;
+        Scanner::new(
+            center,
+            rate,
+            dir,
+            self.threshold_db,
+            self.max_channels as usize,
+        )
+    }
+}
+const BLOCK: usize = 131072;
+impl Radio {
+    fn start(&self) -> Result<seify_hackrfone::RxStream> {
+        ensure!(
+            self.lna_gain.is_multiple_of(8) && self.vga_gain.is_multiple_of(2),
+            "LNA and VGA gains must be multiples of 8 and 2 dB respectively"
+        );
+        log::debug!(
+            "Opening HackRF: center_hz={} sample_rate={}",
+            self.center_hz,
+            self.sample_rate
+        );
+        let radio = Arc::new(HackRf::open_first()?);
+        radio.start_rx(&Config {
+            frequency_hz: self.center_hz,
+            sample_rate_hz: self.sample_rate,
+            lna_db: self.lna_gain,
+            vga_db: self.vga_gain,
+            ..Config::rx_default()
+        })?;
+        // Keep multiple USB transfers pending while processing the last completion.
+        let stream = radio.start_rx_stream(BLOCK)?;
+        log::info!(
+            "Receiving HackRF: center_hz={} sample_rate={}",
+            self.center_hz,
+            self.sample_rate
+        );
+        Ok(stream)
+    }
+}
+fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let a = Args::parse();
-    log::debug!(
-        "Starting scan: center_hz={} sample_rate={}",
-        a.center_hz,
-        a.sample_rate
-    );
-    let center = a.center_hz;
-    match scan(a) {
-        Ok(()) => {
-            log::info!("Finished scan: center_hz={center}");
-            std::process::ExitCode::SUCCESS
-        }
+    // Preserve the original live CLI when tuning flags precede any subcommand.
+    let mut args: Vec<_> = std::env::args_os().collect();
+    if args
+        .get(1)
+        .is_some_and(|s| s.to_string_lossy().starts_with("--") && s != "--help")
+    {
+        args.insert(1, "scan".into());
+    }
+    let cli = Cli::parse_from(args);
+    match run(cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            log::error!("Scan failed: center_hz={center}: {e:#}");
-            std::process::ExitCode::FAILURE
+            log::error!("{e:#}");
+            ExitCode::FAILURE
         }
     }
 }
-fn scan(a: Args) -> Result<()> {
-    ensure!(
-        a.threshold_db.is_finite() && a.threshold_db > 0.,
-        "threshold must be positive"
-    );
-    let mut scanner = Scanner::new(
-        a.center_hz,
-        a.sample_rate,
-        a.output_dir,
-        a.threshold_db,
-        a.max_channels as usize,
-    )?;
-    let run = Arc::new(AtomicBool::new(true));
-    let flag = run.clone();
+fn run(command: Command) -> Result<()> {
+    let running = Arc::new(AtomicBool::new(true));
+    let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
-    let radio = HackRf::open_first()?;
-    radio.start_rx(&Config {
-        frequency_hz: a.center_hz,
-        sample_rate_hz: a.sample_rate,
-        lna_db: 16,
-        vga_db: 16,
-        ..Config::rx_default()
-    })?;
+    match command {
+        Command::Scan { radio, output } => {
+            scan(radio, output, &running).context("Live scan failed")
+        }
+        Command::Capture {
+            radio,
+            duration,
+            output,
+        } => sigmf::capture(&radio, duration, &output, &running)
+            .with_context(|| format!("Capture failed: {}", output.display())),
+        Command::Replay { input, output } => sigmf::replay(&input, output, &running)
+            .with_context(|| format!("Replay failed: {}", input.display())),
+    }
+}
+fn scan(radio: Radio, output: Output, running: &AtomicBool) -> Result<()> {
+    log::debug!("Starting scan: center_hz={}", radio.center_hz);
+    let mut scanner = output.scanner(radio.center_hz, radio.sample_rate, "recordings/live")?;
+    let mut stream = radio.start()?;
     let (tx, rx) = sync_channel::<(u64, Vec<u8>)>(8);
     let worker = thread::spawn(move || -> Result<()> {
         let mut expected = 0;
         for (offset, block) in rx {
+            // A missing block breaks phase continuity. Start new recordings after the gap.
             if offset != expected {
-                // A missing block breaks phase continuity. Start new recordings after the gap.
-                log::warn!("lost {} IQ samples", (offset - expected) / 2);
+                log::warn!("Lost {} IQ samples", (offset - expected) / 2);
                 scanner.reset()?;
             }
             expected = offset + block.len() as u64;
@@ -87,25 +177,27 @@ fn scan(a: Args) -> Result<()> {
     });
     let mut offset = 0;
     let acquisition = (|| -> Result<()> {
-        let mut buf = vec![0; 131072];
-        while run.load(Ordering::Relaxed) {
-            let n = radio.read(&mut buf)?;
-            ensure!(n % 2 == 0, "incomplete IQ pair");
-            match tx.try_send((offset, buf[..n].to_vec())) {
+        while running.load(Ordering::Relaxed) {
+            let b = stream.read_sync(BLOCK)?;
+            ensure!(
+                !b.is_empty() && b.len().is_multiple_of(2),
+                "invalid IQ block"
+            );
+            match tx.try_send((offset, b.to_vec())) {
                 Ok(()) | Err(TrySendError::Full(_)) => {}
                 Err(TrySendError::Disconnected(_)) => break,
             }
-            offset += n as u64;
+            offset += b.len() as u64;
         }
         Ok(())
     })();
-    // Closing the queue lets the worker drain accepted blocks and finalize WAV headers.
+    // Stop USB and close the queue before joining so the worker can finalize WAV headers.
+    drop(stream);
     drop(tx);
-    let stop = radio.stop();
     worker
         .join()
         .map_err(|_| anyhow::anyhow!("DSP worker panicked"))??;
     acquisition?;
-    stop?;
+    log::info!("Finished scan: center_hz={}", radio.center_hz);
     Ok(())
 }

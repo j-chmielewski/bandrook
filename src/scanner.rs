@@ -117,6 +117,10 @@ impl Scanner {
             if self.history.len() > self.period as usize * 2 {
                 self.history.pop_front();
             }
+            // Leave room for WAV headers and buffered writes even on a long live scan.
+            if self.frame.is_multiple_of(self.period * 50) {
+                crate::sigmf::check_space(&self.dir, 8 << 20)?;
+            }
             if self.frame.is_multiple_of(self.period) {
                 self.detect()?;
                 self.power.fill(0.);
