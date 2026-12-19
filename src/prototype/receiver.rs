@@ -85,7 +85,7 @@ impl Source {
     pub fn duration(&self) -> Option<u64> {
         self.capture.as_ref().map(|c| c.samples / u64::from(c.rate))
     }
-    fn start(&mut self, request: Request, manual_gain: bool) -> Result<()> {
+    fn start(&mut self, request: Request, manual_gain: bool, root: &std::path::Path) -> Result<()> {
         let receiver = self.receiver.clone();
         let capture = self.capture.clone();
         let kind = if capture.is_some() { "replay" } else { "live" };
@@ -102,8 +102,8 @@ impl Source {
         let running = Arc::new(AtomicBool::new(true));
         let flag = running.clone();
 
-        let dir = PathBuf::from(format!(
-            "recordings/{kind}/gui-{}",
+        let dir = root.join(format!(
+            "{kind}/gui-{}",
             jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S-%f")
         ));
         let (tx, events) = std::sync::mpsc::channel();
@@ -204,6 +204,7 @@ impl Prototype {
                     cx.notify();
                     return;
                 }
+                self.save_preferences();
                 self.devices.expanded = false;
                 self.session += 1;
                 self.elapsed = 0;
@@ -225,6 +226,7 @@ impl Prototype {
                         .limits
                         .as_ref()
                         .is_some_and(|l| l.manual_gain()),
+                    &self.preferences.recordings_dir,
                 ) {
                     Ok(()) => self.mode = Mode::Starting,
                     Err(e) => {

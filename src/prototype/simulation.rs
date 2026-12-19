@@ -16,10 +16,13 @@ const COLORS: [u32; 8] = [
     0x111214, 0x1b2545, 0x2849a0, 0x397ae8, 0x35c9da, 0x75e6aa, 0xf3df73, 0xffffff,
 ];
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub gain: f64,
     pub agc: bool,
+    // The operator must explicitly enable the RF amplifier after inspection.
+    #[serde(skip)]
     pub amp: bool,
     pub rate: u32,
     pub center: f64,

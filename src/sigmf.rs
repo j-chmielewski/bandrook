@@ -1,6 +1,5 @@
 //! Bounded capture and replay of single-frequency, interleaved IQ.
-use crate::iq::Iq;
-use crate::{BLOCK, Output, Radio};
+use crate::{BLOCK, Output, Radio, iq::Iq};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{

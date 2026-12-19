@@ -260,7 +260,12 @@ impl Prototype {
                         v.editing = None;
                         v.error = None;
                         let source = v.source.as_mut().unwrap();
+                        v.preferences.remember(&source.receiver, v.settings);
                         source.receiver = device.clone();
+                        v.settings = v.preferences.settings(&device);
+                        if let Some(frame) = v.snapshot.take() {
+                            cx.drop_image(frame.waterfall, None);
+                        }
                         source.failed = false;
                         source.message = "Press Inspect to read receiver capabilities.".into();
                         cx.notify();

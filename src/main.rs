@@ -40,6 +40,9 @@ enum Command {
         /// Use a synthetic preview without a radio or files.
         #[arg(long, conflicts_with = "replay")]
         synthetic: bool,
+        /// Remember this base directory for GUI recordings (default: recordings).
+        #[arg(long,conflicts_with_all=["replay","synthetic"])]
+        recordings_dir: Option<PathBuf>,
         #[command(flatten)]
         receiver: Receiver,
     },
@@ -171,6 +174,7 @@ fn main() -> ExitCode {
     if let Command::Gui {
         replay,
         synthetic,
+        recordings_dir,
         receiver,
     } = cli.command
     {
@@ -188,11 +192,11 @@ fn main() -> ExitCode {
                 env_logger::Env::default().default_filter_or("warn,omniband=info"),
             )
             .init();
-            return prototype::run(replay, synthetic, receiver);
+            return prototype::run(replay, synthetic, receiver, recordings_dir);
         }
         #[cfg(not(feature = "gui"))]
         {
-            let _ = (replay, synthetic, receiver);
+            let _ = (replay, synthetic, receiver, recordings_dir);
             eprintln!("Build with --features gui or run omniband-gui in devenv.");
             return ExitCode::FAILURE;
         }

@@ -4,11 +4,13 @@ use anyhow::{Context, Result, ensure};
 use rustfft::{Fft, FftPlanner, num_complex::Complex64};
 use std::{
     collections::{BTreeSet, HashSet},
-    path::PathBuf,
+    f64::consts::TAU,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc::Receiver},
     thread,
 };
-use std::{f64::consts::TAU, fs, io::Write, path::Path};
 
 use crate::resample::RATE;
 const FRAME: usize = 512;

@@ -3,7 +3,9 @@ mod audio;
 mod controls;
 mod devices;
 mod limits;
+mod preferences;
 pub(crate) use devices::query;
+use preferences::Preferences;
 mod receiver;
 mod simulation;
 mod spectrum;
@@ -38,6 +40,7 @@ pub fn run(
     path: Option<std::path::PathBuf>,
     synthetic: bool,
     receiver: crate::Receiver,
+    recordings_dir: Option<std::path::PathBuf>,
 ) -> std::process::ExitCode {
     log::debug!("Opening GPUI window: replay={}", path.is_some());
     if let Err(e) =
@@ -46,6 +49,19 @@ pub fn run(
         log::error!("Cannot install shutdown handler: {e}");
         return std::process::ExitCode::FAILURE;
     }
+    let mut preferences = if synthetic {
+        Preferences::default()
+    } else {
+        Preferences::load()
+    };
+    if let Some(dir) = recordings_dir {
+        preferences.recordings_dir = dir;
+    }
+    let receiver = if path.is_none() {
+        preferences.resolve(receiver)
+    } else {
+        receiver
+    };
     let source = match (!synthetic)
         .then(|| receiver::Source::new(path, receiver))
         .transpose()
@@ -65,7 +81,8 @@ pub fn run(
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1280.), px(900.)), cx);
+        let [w, h] = preferences.window;
+        let bounds = Bounds::centered(None, size(px(w as f32), px(h as f32)), cx);
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -86,7 +103,7 @@ pub fn run(
                 app_id: Some("omniband".into()),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Prototype::new(window, cx, source)),
+            move |window, cx| cx.new(|cx| Prototype::new(window, cx, source, preferences)),
         );
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
@@ -137,6 +154,7 @@ enum Mode {
 }
 
 struct Prototype {
+    preferences: Preferences,
     devices: devices::Picker,
     source: Option<receiver::Source>,
     player: audio::Player,
@@ -161,7 +179,12 @@ struct Prototype {
 }
 
 impl Prototype {
-    fn new(window: &mut Window, cx: &mut Context<Self>, source: Option<receiver::Source>) -> Self {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        source: Option<receiver::Source>,
+        preferences: Preferences,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let weak = cx.weak_entity();
@@ -177,8 +200,15 @@ impl Prototype {
             session: 0,
             settings: source
                 .as_ref()
-                .map(receiver::Source::settings)
+                .map(|s| {
+                    if s.capture.is_none() {
+                        preferences.settings(&s.receiver)
+                    } else {
+                        s.settings()
+                    }
+                })
                 .unwrap_or_default(),
+            preferences,
             editing: None,
             error: None,
             synthetic: source.is_none().then(simulation::worker),
@@ -219,6 +249,7 @@ impl Prototype {
         self.source.as_ref().is_some_and(|s| s.capture.is_some())
     }
     fn close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_preferences();
         self.player.stop();
         if self.source.is_none() || self.mode == Mode::Idle {
             return true;
@@ -434,6 +465,10 @@ impl Render for Prototype {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
+        if self.live() && !window.is_maximized() && !window.is_fullscreen() {
+            self.preferences
+                .resize(width as u32, f32::from(viewport.height) as u32);
+        }
         let compact = width < 1100.;
         // Reserve room for status, tabs and three rows before growing the plots.
         let available = f32::from(viewport.height);

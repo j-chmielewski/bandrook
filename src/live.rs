@@ -1,7 +1,7 @@
 //! Shared live acquisition. USB owns the producer, while DSP drains accepted IQ before exit.
-use crate::iq::Iq;
 use crate::{
     BLOCK, Output, Radio, Scanner,
+    iq::Iq,
     scanner::Spectrum,
     session::{Event, Events},
 };
