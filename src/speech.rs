@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, mpsc::Receiver},
     thread,
 };
-use std::{f64::consts::TAU, fs, io::Write, os::unix::fs::symlink, path::Path};
+use std::{f64::consts::TAU, fs, io::Write, path::Path};
 
 const RATE: u32 = 19_531;
 const FRAME: usize = 512;
@@ -171,6 +171,32 @@ fn publish(dir: &Path, rank: &Ranking) -> Result<()> {
     Ok(())
 }
 
+// Windows hard links work without the privilege required for symbolic links.
+fn link_recording(relative: &Path, link: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(relative, link)?;
+    #[cfg(windows)]
+    fs::hard_link(
+        link.parent().context("missing link parent")?.join(relative),
+        link,
+    )?;
+    Ok(())
+}
+fn unlink_recording(relative: &Path, link: &Path) -> Result<()> {
+    #[cfg(unix)]
+    let owned = link.is_symlink() && fs::read_link(link)? == relative;
+    #[cfg(windows)]
+    let owned = !link.is_symlink()
+        && same_file::is_same_file(
+            link,
+            link.parent().context("missing link parent")?.join(relative),
+        )?;
+    if owned {
+        fs::remove_file(link)?;
+    }
+    Ok(())
+}
+
 fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<(bool, Vec<String>)> {
     log::debug!("Ranking finalized WAV: {}", path.display());
     let removed = rank.add(path)?;
@@ -184,15 +210,13 @@ fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<(bool, Vec<Stri
     }
     let links = dir.join("speech");
     if added {
-        symlink(Path::new("../all").join(name), links.join(name))?;
+        link_recording(&Path::new("../all").join(name), &links.join(name))?;
     }
     // Add new links before publication, and retire only our old links afterwards.
     publish(dir, rank)?;
     for old in &removed {
         let link = links.join(old);
-        if link.is_symlink() && fs::read_link(&link)? == Path::new("../all").join(old) {
-            fs::remove_file(link)?;
-        }
+        unlink_recording(&Path::new("../all").join(old), &link)?;
     }
     log::info!(
         "Updated speech candidates: file={name} added={added} withdrawn={} selected={}",
@@ -295,11 +319,14 @@ pub fn review(dir: &Path) -> Result<()> {
     rank.write_list(&mut list)?;
     let selected = &rank.selected;
     for name in selected {
-        symlink(
-            Path::new("..").join(archive).join(name),
-            links.path().join(name),
+        link_recording(
+            &Path::new("..").join(archive).join(name),
+            &links.path().join(name),
         )?;
     }
+    #[cfg(windows)]
+    fs::rename(links.path(), &target)?;
+    #[cfg(unix)]
     rustix::fs::renameat_with(
         rustix::fs::CWD,
         links.path(),
@@ -311,9 +338,7 @@ pub fn review(dir: &Path) -> Result<()> {
         // Roll back only our links. Never recursively delete a published directory.
         for name in selected {
             let link = target.join(name);
-            if link.is_symlink() {
-                fs::remove_file(link)?;
-            }
+            unlink_recording(&Path::new("..").join(archive).join(name), &link)?;
         }
         fs::remove_dir(&target)?;
         return Err(e.into());

@@ -11,8 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub fn check_space(dir: &Path, bytes: u64) -> Result<()> {
-    let stat = rustix::fs::statvfs(dir)?;
-    let free = stat.f_bavail.saturating_mul(stat.f_frsize);
+    let free = fs2::available_space(dir)?;
     ensure!(
         free >= bytes + 10 * (1 << 30),
         "insufficient space in {} for {bytes} bytes plus 10 GiB reserve",

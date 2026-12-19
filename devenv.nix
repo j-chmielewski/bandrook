@@ -1,13 +1,11 @@
 { pkgs, ... }:
+let deps = import ./nix/dependencies.nix { inherit pkgs; }; in
 {
   languages.rust = { enable = true; channel = "stable"; version = "1.100.0"; };
-  packages = with pkgs; [
+  packages = deps.native ++ deps.libraries ++ (with pkgs; [
     hackrf (python3.withPackages (ps: [ ps.numpy ]))
-    pkg-config alsa-lib fontconfig freetype libxkbcommon wayland vulkan-loader
-    libxcb libx11 libxext libxi openssl
-  ];
-  # GPUI and wgpu use dlopen, so the linker cannot infer these paths.
-  env.NIX_LDFLAGS = pkgs.lib.optionalString pkgs.stdenv.isLinux "-rpath ${pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.wayland pkgs.libxkbcommon ]}";
+  ]);
+  env.NIX_LDFLAGS = deps.ldflags;
   scripts.omniband-gui.exec = ''
     set -e
     cd "$DEVENV_ROOT"

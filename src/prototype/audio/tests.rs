@@ -4,36 +4,43 @@ use super::*;
 fn test_short_clip_padding_rate_and_stereo_preserve_first_and_last_samples() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("short.wav");
-    for n in [1, 237, 19531] {
-        let mut wav = hound::WavWriter::create(
-            &path,
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: 19531,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )?;
-        for i in 0..n {
-            wav.write_sample((1000 + i) as i16)?;
-        }
-        wav.finalize()?;
-        let mut out = vec![];
-        render(&path, |b, _, _| {
-            for [l, r] in b.as_chunks::<2>().0 {
-                assert_eq!(l, r);
-                out.push(*l);
+    for rate in [44100, 48000] {
+        let lead = rate * 3 / 10;
+        let tail = rate / 2;
+        for n in [1, 237, 19531] {
+            let mut wav = hound::WavWriter::create(
+                &path,
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 19531,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )?;
+            for i in 0..n {
+                wav.write_sample((1000 + i) as i16)?;
             }
-            Ok(true)
-        })?;
-        let content = &out[LEAD as usize..out.len() - TAIL as usize];
-        assert_eq!(content.len(), (n as f64 * 48000. / 19531.).ceil() as usize);
-        assert_eq!(content[0], 1000);
-        assert_eq!(content.last().copied(), Some((999 + n) as i16));
-        assert_eq!(
-            out.iter().filter(|x| **x == 0).count(),
-            (LEAD + TAIL) as usize
-        );
+            wav.finalize()?;
+            let mut out = vec![];
+            render(&path, rate, |b, _, _| {
+                for [l, r] in b.as_chunks::<2>().0 {
+                    assert_eq!(l, r);
+                    out.push(*l);
+                }
+                Ok(true)
+            })?;
+            let content = &out[lead as usize..out.len() - tail as usize];
+            assert_eq!(
+                content.len(),
+                (n as f64 * rate as f64 / 19531.).ceil() as usize
+            );
+            assert_eq!(content[0], 1000);
+            assert_eq!(content.last().copied(), Some((999 + n) as i16));
+            assert_eq!(
+                out.iter().filter(|x| **x == 0).count(),
+                (lead + tail) as usize
+            );
+        }
     }
     Ok(())
 }
