@@ -112,3 +112,28 @@ fn test_stronger_sideband_does_not_shift_the_recorded_carrier() -> Result<()> {
     }));
     Ok(())
 }
+
+#[test]
+fn test_display_preserves_shifted_peak_without_waiting_for_renderer() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let mut scan = Scanner::new(145_000_000, 10_000_000, folder.path().into(), 12., 1)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    scan.spectrum = Some(tx);
+    // A quarter turn per sample places the tone 2.5 MHz above DC.
+    let iq = [8, 0, 0, 8, 248, 0, 0, 248].repeat(125_000);
+    scan.push(&iq)?;
+    assert!(scan.frame >= 2 * scan.period);
+    let frame = rx.try_recv()?;
+    assert_eq!(frame.millis, 20);
+    assert_eq!(frame.levels.len(), 2048);
+    assert!((frame.levels[1536] - 0.949).abs() < 0.002);
+    assert!(frame.levels[..1535].iter().all(|v| *v < 0.01));
+    assert!(
+        frame
+            .markers
+            .iter()
+            .any(|offset| (*offset - 0.75).abs() < 0.001)
+    );
+    assert!(rx.try_recv().is_err());
+    scan.reset()
+}

@@ -23,12 +23,21 @@ pub fn logger() -> env_logger::Builder {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
 }
 
-pub fn run(mut output: Output, receive: impl FnOnce(Output) -> Result<()>) -> Result<()> {
+pub fn run(output: Output, receive: impl FnOnce(Output) -> Result<()>) -> Result<()> {
     let mut logger = logger();
     if !output.speech {
         logger.init();
         return receive(output);
     }
+    archive(output, Some(logger), receive)
+}
+
+// The GUI initializes logging once, before the first of potentially many sessions.
+pub fn archive(
+    mut output: Output,
+    logger: Option<env_logger::Builder>,
+    receive: impl FnOnce(Output) -> Result<()>,
+) -> Result<()> {
     let dir = output
         .output_dir
         .take()
@@ -38,10 +47,12 @@ pub fn run(mut output: Output, receive: impl FnOnce(Output) -> Result<()>) -> Re
     }
     // Never mix different runs. A failed or interrupted run keeps its original WAVs.
     fs::create_dir(&dir).with_context(|| format!("creating new session {}", dir.display()))?;
-    let log = File::create_new(dir.join("scan.log"))?;
-    logger
-        .target(env_logger::Target::Pipe(Box::new(Tee(log))))
-        .init();
+    if let Some(mut logger) = logger {
+        let log = File::create_new(dir.join("scan.log"))?;
+        logger
+            .target(env_logger::Target::Pipe(Box::new(Tee(log))))
+            .init();
+    }
     log::info!("Starting speech session: dir={}", dir.display());
     let archive = dir.join("all");
     fs::create_dir(&archive)?;

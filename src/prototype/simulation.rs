@@ -1,4 +1,4 @@
-//! Synthetic display data only. This module has no connection to the receiver.
+//! Display images for synthetic previews and recorded IQ.
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::{
@@ -200,6 +200,62 @@ impl History {
             levels,
             markers,
             waterfall: self.image.as_ref().unwrap().clone(),
+        }
+    }
+}
+
+pub(super) fn display(
+    input: Receiver<crate::scanner::Spectrum>,
+    output: Arc<std::sync::Mutex<Option<Snapshot>>>,
+    mut request: Request,
+) {
+    let mut history = History::new();
+    let stride = WIDTH * 4;
+    let mut peak = vec![0f32; WIDTH];
+    for frame in input {
+        for (p, l) in peak.iter_mut().zip(&frame.levels) {
+            *p = p.max(*l);
+        }
+        let row = frame.millis / 50;
+        if row > history.last || history.image.is_none() {
+            // Preserve sample time after a missed update. Grey rows indicate missing history.
+            let count = (row - history.last).clamp(1, ROWS as u64) as usize;
+            history
+                .pixels
+                .copy_within(..(ROWS - count) * stride, count * stride);
+            for pixel in history.pixels[stride..count * stride]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+            {
+                pixel.copy_from_slice(&[62, 58, 56, 255]);
+            }
+            for (pixel, p) in history.pixels[..stride]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(&peak)
+            {
+                pixel.copy_from_slice(
+                    &history.palette[((p - 0.235) * 570.).clamp(0., 255.) as usize],
+                );
+            }
+            peak.fill(0.);
+            history.last = row;
+            let buffer =
+                RgbaImage::from_raw(WIDTH as u32, ROWS as u32, history.pixels.clone()).unwrap();
+            history.image = Some(Arc::new(RenderImage::new([Frame::new(buffer)])));
+        }
+        request.millis = frame.millis;
+        let snapshot = Snapshot {
+            request,
+            levels: frame.levels,
+            markers: frame.markers,
+            waterfall: history.image.as_ref().unwrap().clone(),
+        };
+        // Keep only the newest frame while a window is hidden or slow to paint.
+        if let Ok(mut slot) = output.try_lock() {
+            *slot = Some(snapshot);
         }
     }
 }

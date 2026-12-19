@@ -108,51 +108,111 @@ fn save(
     log::info!("Saved capture: path={} samples={samples}", meta.display());
     Ok(())
 }
-pub fn replay(path: &Path, output: Output, running: &AtomicBool) -> Result<()> {
-    log::debug!("Starting replay: path={}", path.display());
-    ensure!(
-        path.extension().is_some_and(|ext| ext == "sigmf-meta"),
-        "expected .sigmf-meta"
-    );
-    let doc: Value = serde_json::from_reader(File::open(path)?.take(1024 * 1024))?;
-    let g = &doc["global"];
-    let captures = doc["captures"].as_array().context("missing captures")?;
-    ensure!(
-        g["core:datatype"] == "ci8"
-            && captures.len() == 1
-            && captures[0]["core:sample_start"] == 0
-            && g.get("core:dataset").is_none()
-            && g.get("core:num_channels").is_none_or(|n| n == 1),
-        "expected one ci8 channel and one capture from sample zero"
-    );
-    let center = captures[0]["core:frequency"]
-        .as_u64()
-        .context("missing integer frequency")?;
-    let rate = g["core:sample_rate"]
-        .as_u64()
-        .context("missing integer sample rate")?;
-    ensure!(
-        (2_000_000..=20_000_000).contains(&rate) && (1_000_000..=6_000_000_000).contains(&center),
-        "unsupported radio settings"
-    );
-    let mut data = File::open(path.with_extension("sigmf-data"))?;
-    let mut left = data.metadata()?.len();
-    ensure!(
-        left > 0
-            && left.is_multiple_of(2)
-            && g.get("omniband:sample_count").is_none_or(|n| n == left / 2),
-        "inconsistent IQ length"
-    );
-    let mut scanner = output.scanner(center, rate as u32, "recordings/replay")?;
-    let mut buf = vec![0; BLOCK];
-    while left > 0 && running.load(Ordering::Relaxed) {
-        let size = left.min(BLOCK as u64) as usize;
-        data.read_exact(&mut buf[..size])?;
-        scanner.push(&buf[..size])?;
-        left -= size as u64;
+pub struct Replay {
+    data: File,
+    pub bytes: u64,
+    pub center: u64,
+    pub rate: u32,
+    #[cfg(feature = "gui")]
+    pub gains: [Option<u16>; 2],
+}
+impl Replay {
+    pub fn open(path: &Path) -> Result<Self> {
+        log::debug!("Starting replay: path={}", path.display());
+        ensure!(
+            path.extension().is_some_and(|ext| ext == "sigmf-meta"),
+            "expected .sigmf-meta"
+        );
+        let doc: Value = serde_json::from_reader(File::open(path)?.take(1024 * 1024))?;
+        let g = &doc["global"];
+        let captures = doc["captures"].as_array().context("missing captures")?;
+        ensure!(
+            g["core:datatype"] == "ci8"
+                && captures.len() == 1
+                && captures[0]["core:sample_start"] == 0
+                && g.get("core:dataset").is_none()
+                && g.get("core:num_channels").is_none_or(|n| n == 1),
+            "expected one ci8 channel and one capture from sample zero"
+        );
+        let center = captures[0]["core:frequency"]
+            .as_u64()
+            .context("missing integer frequency")?;
+        let rate = g["core:sample_rate"]
+            .as_u64()
+            .context("missing integer sample rate")?;
+        ensure!(
+            (2_000_000..=20_000_000).contains(&rate)
+                && (1_000_000..=6_000_000_000).contains(&center),
+            "unsupported radio settings"
+        );
+        let data = File::open(path.with_extension("sigmf-data"))?;
+        let left = data.metadata()?.len();
+        ensure!(
+            left > 0
+                && left.is_multiple_of(2)
+                && g.get("omniband:sample_count").is_none_or(|n| n == left / 2),
+            "inconsistent IQ length"
+        );
+        Ok(Replay {
+            data,
+            bytes: left,
+            center,
+            rate: rate as u32,
+            #[cfg(feature = "gui")]
+            gains: ["omniband:lna_db", "omniband:vga_db"]
+                .map(|key| g[key].as_u64().and_then(|v| u16::try_from(v).ok())),
+        })
     }
-    scanner.reset()?;
-    ensure!(left == 0, "replay interrupted");
+
+    pub fn play(
+        mut self,
+        output: Output,
+        running: &AtomicBool,
+        display: Option<std::sync::mpsc::SyncSender<crate::scanner::Spectrum>>,
+    ) -> Result<u64> {
+        let mut scanner = output.scanner(self.center, self.rate, "recordings/replay")?;
+        let paced = display.is_some();
+        scanner.spectrum = display;
+        let mut buf = vec![0; BLOCK];
+        let start = std::time::Instant::now();
+        let mut left = self.bytes;
+        let result: Result<()> = (|| {
+            while left > 0 && running.load(Ordering::Relaxed) {
+                let size = left.min(BLOCK as u64) as usize;
+                self.data.read_exact(&mut buf[..size])?;
+                scanner.push(&buf[..size])?;
+                left -= size as u64;
+                if paced {
+                    // Absolute sample time includes DSP and disk time. Late blocks never skip IQ.
+                    let due = std::time::Duration::from_secs_f64(
+                        (self.bytes - left) as f64 / (2. * self.rate as f64),
+                    );
+                    std::thread::sleep(due.saturating_sub(start.elapsed()));
+                }
+            }
+            Ok(())
+        })();
+        // Close pending WAVs even after a short read or a failed push.
+        let closed = scanner.reset();
+        result?;
+        closed?;
+        log::info!(
+            "Replay ended: samples={} elapsed_s={:.3} eof={}",
+            (self.bytes - left) / 2,
+            start.elapsed().as_secs_f64(),
+            left == 0
+        );
+        Ok((self.bytes - left) / 2)
+    }
+}
+
+pub fn replay(path: &Path, output: Output, running: &AtomicBool) -> Result<()> {
+    let input = Replay::open(path)?;
+    let samples = input.bytes / 2;
+    ensure!(
+        input.play(output, running, None)? == samples,
+        "replay interrupted"
+    );
     log::info!("Finished replay: path={}", path.display());
     Ok(())
 }

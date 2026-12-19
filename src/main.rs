@@ -27,8 +27,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Open the synthetic GPUI prototype. No radio, recording or playback.
-    Gui,
+    /// Open the synthetic preview or replay SigMF without USB.
+    Gui {
+        /// Replay a 10 MS/s ci8 capture at real time and save a new session.
+        #[arg(long)]
+        replay: Option<PathBuf>,
+    },
     /// Rank a completed 10 MS/s WAV session without opening USB.
     Review { session: PathBuf },
     /// Scan live HackRF IQ for active narrowband channels.
@@ -148,17 +152,18 @@ fn main() -> ExitCode {
         args.insert(1, "scan".into());
     }
     let cli = Cli::parse_from(args);
-    if matches!(cli.command, Command::Gui) {
+    if let Command::Gui { replay } = cli.command {
         #[cfg(feature = "gui")]
         {
             env_logger::Builder::from_env(
                 env_logger::Env::default().default_filter_or("warn,omniband=info"),
             )
             .init();
-            return prototype::run();
+            return prototype::run(replay);
         }
         #[cfg(not(feature = "gui"))]
         {
+            let _ = replay;
             eprintln!("Build with --features gui or run gui-prototype in devenv.");
             return ExitCode::FAILURE;
         }
@@ -180,7 +185,9 @@ fn run(command: Command) -> Result<()> {
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
     match command {
-        Command::Gui => unreachable!("GUI runs on the main thread without the radio dispatcher"),
+        Command::Gui { .. } => {
+            unreachable!("GUI runs on the main thread without the radio dispatcher")
+        }
         Command::Scan { radio, output } => live_session(radio, output, &running),
         Command::Review { session } => {
             session::logger().init();

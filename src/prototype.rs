@@ -1,5 +1,6 @@
-//! Stage 1: a standalone visual mock. Nothing here opens a receiver or a WAV.
+//! GPUI presentation for synthetic previews and offline SigMF sessions.
 mod controls;
+mod replay;
 mod simulation;
 mod spectrum;
 mod transmissions;
@@ -28,8 +29,15 @@ const AMBER: u32 = 0xf0b232;
 const MONO: &str = "DejaVu Sans Mono";
 const PAD: f32 = 18.;
 
-pub fn run() -> std::process::ExitCode {
-    log::debug!("Opening synthetic GPUI prototype");
+pub fn run(path: Option<std::path::PathBuf>) -> std::process::ExitCode {
+    log::debug!("Opening GPUI window: replay={}", path.is_some());
+    let source = match path.map(replay::Source::open).transpose() {
+        Ok(source) => source,
+        Err(e) => {
+            log::error!("Cannot open SigMF replay: {e:#}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let startup_error = failed.clone();
     gpui_platform::application().run(move |cx| {
@@ -45,13 +53,20 @@ pub fn run() -> std::process::ExitCode {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(740.), px(640.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Omniband · Synthetic preview".into()),
+                    title: Some(
+                        if source.is_some() {
+                            "Omniband · SigMF replay"
+                        } else {
+                            "Omniband · Synthetic preview"
+                        }
+                        .into(),
+                    ),
                     ..Default::default()
                 }),
                 app_id: Some("omniband".into()),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Prototype::new(window, cx)),
+            move |window, cx| cx.new(|cx| Prototype::new(window, cx, source)),
         );
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
@@ -59,7 +74,7 @@ pub fn run() -> std::process::ExitCode {
                 log::error!("Opening prototype: {error:#}");
                 cx.update(|cx| cx.quit());
             } else {
-                log::info!("Opened synthetic GPUI prototype, radio disabled");
+                log::info!("Opened GPUI window, radio disabled");
             }
         })
         .detach();
@@ -102,6 +117,8 @@ enum Mode {
 }
 
 struct Prototype {
+    source: Option<replay::Source>,
+    closing: bool,
     focus: FocusHandle,
     mode: Mode,
     since: Instant,
@@ -110,8 +127,7 @@ struct Prototype {
     settings: Settings,
     editing: Option<(Field, String)>,
     error: Option<&'static str>,
-    requests: SyncSender<Request>,
-    results: Receiver<Snapshot>,
+    synthetic: Option<(SyncSender<Request>, Receiver<Snapshot>)>,
     snapshot: Option<Snapshot>,
     cursor: Option<f32>,
     clips: Vec<Clip>,
@@ -122,21 +138,28 @@ struct Prototype {
 }
 
 impl Prototype {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>, source: Option<replay::Source>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let (requests, results) = simulation::worker();
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |view, cx| view.close(cx)).unwrap_or(true)
+        });
         let mut view = Self {
             focus,
             mode: Mode::Idle,
             since: Instant::now(),
             elapsed: 0,
             session: 0,
-            settings: Settings::default(),
+            settings: source
+                .as_ref()
+                .map(replay::Source::settings)
+                .unwrap_or_default(),
             editing: None,
             error: None,
-            requests,
-            results,
+            synthetic: source.is_none().then(simulation::worker),
+            source,
+            closing: false,
             snapshot: None,
             cursor: None,
             clips: vec![],
@@ -145,7 +168,9 @@ impl Prototype {
             active: Vec::new(),
             classifying_until: 0,
         };
-        view.preview_clips();
+        if view.source.is_none() {
+            view.preview_clips();
+        }
         view.request();
         cx.spawn(async move |this, cx| {
             loop {
@@ -161,8 +186,19 @@ impl Prototype {
         view
     }
 
+    fn close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.source.is_none() || self.mode == Mode::Idle {
+            return true;
+        }
+        self.closing = true;
+        self.toggle_replay(cx);
+        false
+    }
     fn request(&self) {
-        let _ = self.requests.try_send(Request {
+        let Some((requests, _)) = &self.synthetic else {
+            return;
+        };
+        let _ = requests.try_send(Request {
             session: self.session,
             millis: self.elapsed,
             config: self.settings,
@@ -170,6 +206,9 @@ impl Prototype {
     }
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.source.is_some() {
+            return self.toggle_replay(cx);
+        }
         match self.mode {
             Mode::Idle => {
                 if !self.commit_input() {
@@ -201,6 +240,9 @@ impl Prototype {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.source.is_some() {
+            return self.tick_replay(cx);
+        }
         let age = self.since.elapsed().as_millis() as u64;
         match self.mode {
             Mode::Starting if age >= 350 => {
@@ -224,7 +266,7 @@ impl Prototype {
             }
             _ => {}
         }
-        if let Ok(frame) = self.results.try_recv() {
+        if let Ok(frame) = self.synthetic.as_ref().unwrap().1.try_recv() {
             if frame.request.session != self.session || frame.request.config != self.settings {
                 self.request();
                 return;
@@ -276,10 +318,18 @@ impl Prototype {
                     .text_color(rgb(0xb9bfff))
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("SYNTHETIC"),
+                    .child(if self.source.is_some() {
+                        "REPLAY"
+                    } else {
+                        "SYNTHETIC"
+                    }),
             )
             .child(div().flex_1())
-            .child(label("Prototype   /   No radio · No files"))
+            .child(label(if self.source.is_some() {
+                "SigMF   /   1× · No radio"
+            } else {
+                "Prototype   /   No radio · No files"
+            }))
     }
 
     fn status(&self) -> Div {
@@ -293,6 +343,7 @@ impl Prototype {
         let state = match self.mode {
             Mode::Idle => "Idle",
             Mode::Starting => "Starting",
+            Mode::Scanning if self.source.is_some() => "Replaying",
             Mode::Scanning => "Receiving",
             Mode::Stopping => "Stopping",
         };
@@ -310,12 +361,17 @@ impl Prototype {
                 format!("Recording  {count}"),
                 if count > 0 { RED } else { 0x666970 },
             ))
-            .child(indicator(
-                format!("Classifying  {}", u8::from(classifying)),
-                if classifying { AMBER } else { 0x666970 },
-            ))
+            .when(self.source.is_none(), |d| {
+                d.child(indicator(
+                    format!("Classifying  {}", u8::from(classifying)),
+                    if classifying { AMBER } else { 0x666970 },
+                ))
+            })
             .child(div().flex_1())
-            .child(label("IQ drops  0"))
+            .child(label(self.source.as_ref().map_or_else(
+                || "IQ drops  0".into(),
+                |s| format!("Duration  {}", clock(s.duration())),
+            )))
             .child(div().font_family(MONO).child(clock(self.elapsed / 1000)))
     }
 }
@@ -344,7 +400,17 @@ impl Render for Prototype {
             .child(self.controls(compact, cx))
             .child(self.spectrum(width, height, cx))
             .child(self.status())
-            .child(self.transmissions(cx))
+            .child(if let Some(source) = &self.source {
+                div()
+                    .p_4()
+                    .child("Replay session")
+                    .child(label(source.message.clone()))
+                    .child(label(
+                        "WAV files and speech.m3u are saved to the session folder.",
+                    ))
+            } else {
+                self.transmissions(cx)
+            })
     }
 }
 

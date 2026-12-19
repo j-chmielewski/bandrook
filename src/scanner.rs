@@ -51,7 +51,15 @@ impl Channel {
         Ok(())
     }
 }
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub struct Spectrum {
+    pub millis: u64,
+    pub levels: Vec<f32>,
+    pub markers: Vec<f32>,
+}
+
 pub struct Scanner {
+    pub spectrum: Option<SyncSender<Spectrum>>,
     center: u64,
     fs: u32,
     dir: PathBuf,
@@ -98,6 +106,7 @@ impl Scanner {
             period: (fs as u64 * 20 / 1000 / (n as u64 / 2)).max(1),
             seq: 0,
             completed: None,
+            spectrum: None,
         })
     }
     pub fn reset(&mut self) -> Result<()> {
@@ -145,12 +154,38 @@ impl Scanner {
             }
             if self.frame.is_multiple_of(self.period) {
                 self.detect()?;
+                if let Some(tx) = &self.spectrum {
+                    // A stalled display may lose a frame but must never delay audio.
+                    let _ = tx.try_send(self.spectrum_frame());
+                }
                 self.power.fill(0.);
             }
             pos += self.n / 2;
         }
         self.input.drain(..pos);
         Ok(())
+    }
+    fn spectrum_frame(&self) -> Spectrum {
+        // A full-scale complex tone has amplitude 128. The Hann coherent gain is 1/2.
+        let reference = (64. * self.n as f32).powi(2) * self.period as f32;
+        let levels = self
+            .power
+            .chunks(self.n / 2048)
+            .map(|bins| {
+                let peak = bins.iter().copied().fold(0., f32::max);
+                let db = 10. * (peak / reference).log10();
+                ((db + 100.) / 80.).clamp(0., 1.)
+            })
+            .collect();
+        Spectrum {
+            millis: (self.frame + 1) * (self.n as u64 / 2) * 1000 / u64::from(self.fs),
+            levels,
+            markers: self
+                .channels
+                .iter()
+                .map(|ch| ch.bin as f32 / self.n as f32)
+                .collect(),
+        }
     }
     fn detect(&mut self) -> Result<()> {
         let bw = self.fs as f32 / self.n as f32;

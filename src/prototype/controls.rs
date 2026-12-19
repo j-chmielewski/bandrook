@@ -87,7 +87,9 @@ impl Prototype {
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.modifiers.control && event.keystroke.key == "q" {
-            window.remove_window();
+            if self.close(cx) {
+                window.remove_window();
+            }
             return;
         }
         let Some((_, text)) = &mut self.editing else {
@@ -121,7 +123,8 @@ impl Prototype {
     }
 
     fn stepper(&self, field: Field, direction: i8, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = self.mode == Mode::Idle;
+        let enabled = self.mode == Mode::Idle
+            && (self.source.is_none() || matches!(field, Field::Threshold | Field::Channels));
         div()
             .id((if direction < 0 { "less" } else { "more" }, field as usize))
             .text_center()
@@ -147,10 +150,18 @@ impl Prototype {
     }
 
     fn field(&self, field: Field, cx: &mut Context<Self>) -> Div {
-        let enabled = self.mode == Mode::Idle;
+        let enabled = self.mode == Mode::Idle
+            && (self.source.is_none() || matches!(field, Field::Threshold | Field::Channels));
         let edit = self.editing.as_ref().filter(|(f, _)| *f == field);
         let value = match edit {
             Some((_, s)) if !s.is_empty() => format!("{s}│"),
+            _ if self.source.as_ref().is_some_and(|s| {
+                matches!(field, Field::Lna) && s.gains[0].is_none()
+                    || matches!(field, Field::Vga) && s.gains[1].is_none()
+            }) =>
+            {
+                "Unknown".into()
+            }
             _ => field.display(self.settings),
         };
         let focus = edit.is_some();
