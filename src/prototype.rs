@@ -1,4 +1,5 @@
 //! GPUI presentation for synthetic previews and offline SigMF sessions.
+mod audio;
 mod controls;
 mod replay;
 mod simulation;
@@ -118,6 +119,7 @@ enum Mode {
 
 struct Prototype {
     source: Option<replay::Source>,
+    player: audio::Player,
     closing: bool,
     focus: FocusHandle,
     mode: Mode,
@@ -130,6 +132,7 @@ struct Prototype {
     synthetic: Option<(SyncSender<Request>, Receiver<Snapshot>)>,
     snapshot: Option<Snapshot>,
     cursor: Option<f32>,
+    activity: transmissions::Activity,
     clips: Vec<Clip>,
     speech_only: bool,
     selected: Option<u64>,
@@ -159,9 +162,11 @@ impl Prototype {
             error: None,
             synthetic: source.is_none().then(simulation::worker),
             source,
+            player: Default::default(),
             closing: false,
             snapshot: None,
             cursor: None,
+            activity: Default::default(),
             clips: vec![],
             speech_only: true,
             selected: None,
@@ -187,6 +192,7 @@ impl Prototype {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.player.stop();
         if self.source.is_none() || self.mode == Mode::Idle {
             return true;
         }
@@ -240,6 +246,9 @@ impl Prototype {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.player.poll() {
+            cx.notify();
+        }
         if self.source.is_some() {
             return self.tick_replay(cx);
         }
@@ -334,12 +343,18 @@ impl Prototype {
 
     fn status(&self) -> Div {
         let running = self.mode == Mode::Scanning;
-        let count = if running {
+        let count = if self.source.is_some() {
+            self.activity.recording
+        } else if running {
             self.snapshot.as_ref().map_or(0, |f| f.markers.len())
         } else {
             0
         };
-        let classifying = running && self.elapsed < self.classifying_until;
+        let classifying = if self.source.is_some() {
+            self.activity.classifying
+        } else {
+            running && self.elapsed < self.classifying_until
+        };
         let state = match self.mode {
             Mode::Idle => "Idle",
             Mode::Starting => "Starting",
@@ -361,11 +376,13 @@ impl Prototype {
                 format!("Recording  {count}"),
                 if count > 0 { RED } else { 0x666970 },
             ))
-            .when(self.source.is_none(), |d| {
-                d.child(indicator(
+            .child(if self.activity.failed {
+                indicator("Ranking failed".into(), RED)
+            } else {
+                indicator(
                     format!("Classifying  {}", u8::from(classifying)),
                     if classifying { AMBER } else { 0x666970 },
-                ))
+                )
             })
             .child(div().flex_1())
             .child(label(self.source.as_ref().map_or_else(
@@ -400,17 +417,7 @@ impl Render for Prototype {
             .child(self.controls(compact, cx))
             .child(self.spectrum(width, height, cx))
             .child(self.status())
-            .child(if let Some(source) = &self.source {
-                div()
-                    .p_4()
-                    .child("Replay session")
-                    .child(label(source.message.clone()))
-                    .child(label(
-                        "WAV files and speech.m3u are saved to the session folder.",
-                    ))
-            } else {
-                self.transmissions(cx)
-            })
+            .child(self.transmissions(cx))
     }
 }
 

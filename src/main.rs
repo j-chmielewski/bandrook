@@ -74,6 +74,8 @@ struct Radio {
 #[derive(Args)]
 struct Output {
     #[arg(skip)]
+    events: session::Events,
+    #[arg(skip)]
     completed: Option<std::sync::mpsc::SyncSender<PathBuf>>,
     /// Create a new session with all/, speech/ and speech.m3u (10 MS/s only).
     #[arg(long, requires = "output_dir")]
@@ -109,6 +111,7 @@ impl Output {
             self.max_channels as usize,
         )?;
         scanner.completed = self.completed;
+        scanner.events = self.events;
         Ok(scanner)
     }
 }

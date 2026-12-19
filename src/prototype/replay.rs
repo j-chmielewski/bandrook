@@ -22,6 +22,7 @@ pub(super) struct Source {
     job: Option<Job>,
 }
 struct Job {
+    events: std::sync::mpsc::Receiver<session::Event>,
     running: Arc<AtomicBool>,
     frames: Arc<Mutex<Option<Snapshot>>>,
     task: JoinHandle<Result<u64>>,
@@ -70,7 +71,9 @@ impl Source {
             "recordings/replay/gui-{}",
             jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S-%f")
         ));
+        let (tx, events) = std::sync::mpsc::channel();
         let output = Output {
+            events: Some(tx),
             completed: None,
             speech: true,
             output_dir: Some(dir.clone()),
@@ -106,6 +109,7 @@ impl Source {
             })?;
         self.message = dir.display().to_string();
         self.job = Some(Job {
+            events,
             running,
             frames,
             task,
@@ -137,6 +141,10 @@ impl Prototype {
                 }
                 self.session += 1;
                 self.elapsed = 0;
+                self.activity = Default::default();
+                self.player.stop();
+                self.clips.clear();
+                self.selected = None;
                 if let Some(old) = self.snapshot.take() {
                     cx.drop_image(old.waterfall, None);
                 }
@@ -179,7 +187,23 @@ impl Prototype {
             }
             cx.notify();
         }
-        if job.task.is_finished() {
+        // Observe completion first. Once true both event producers have stopped,
+        // so the drain includes the last WAVs and any shutdown recovery results.
+        let finished = job.task.is_finished();
+        for event in job.events.try_iter() {
+            self.activity.apply(&mut self.clips, event);
+            cx.notify();
+        }
+        if finished {
+            self.activity.recording = 0;
+            self.activity.classifying = false;
+            for clip in &self.clips {
+                log::debug!(
+                    "Replay row: path={} class={:?}",
+                    clip.path.as_ref().unwrap().display(),
+                    clip.class
+                );
+            }
             let result = source
                 .job
                 .take()

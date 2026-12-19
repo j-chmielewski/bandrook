@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+alsa = { version = "0.11", optional = true }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = "3.5.4"
@@ -21,4 +22,4 @@ gpui_platform = { version = "0.3.0", features = ["wayland", "x11"], optional = t
 image = { version = "0.25", default-features = false, optional = true }
 
 [features]
-gui = ["dep:gpui", "dep:gpui_platform", "dep:image"]
+gui = ["dep:alsa", "dep:gpui", "dep:gpui_platform", "dep:image"]

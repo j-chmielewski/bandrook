@@ -4,7 +4,30 @@ use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
     io::{self, Write},
+    path::PathBuf,
 };
+
+// Only sparse recording transitions use this channel. IQ and display frames have
+// separate bounded transports and never accumulate here while the window sleeps.
+pub type Events = Option<std::sync::mpsc::Sender<Event>>;
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub enum Event {
+    Opened,
+    Saved {
+        path: PathBuf,
+        id: u64,
+        hz: i64,
+        start_ms: u64,
+        seconds: f32,
+    },
+    Classifying,
+    Ranked {
+        path: PathBuf,
+        selected: bool,
+        withdrawn: Vec<String>,
+    },
+    RankingFailed,
+}
 
 
 struct Tee(File);
@@ -59,7 +82,7 @@ pub fn archive(
     output.output_dir = Some(archive);
     let (tx, rx) = std::sync::mpsc::sync_channel(64);
     output.completed = Some(tx);
-    let worker = speech::start(&dir, rx)?;
+    let worker = speech::start(&dir, rx, output.events.clone())?;
     // Dropping the scanner closes the only sender. Drain and join even on USB errors.
     let result = receive(output);
     worker

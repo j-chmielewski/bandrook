@@ -81,12 +81,36 @@ fn test_worker_publishes_before_shutdown_and_retracts_four_repeats() -> Result<(
     let all = dir.join("all");
     fs::create_dir(&all)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
-    let worker = start(dir, rx)?;
+    let (send, events) = std::sync::mpsc::channel();
+    let worker = start(dir, rx, Some(send))?;
     let playlist = dir.join("speech.m3u");
     for (index, id) in [3, 1, 2, 4].into_iter().enumerate() {
         let path = all.join(format!("{id}-150000000Hz-{id}.wav"));
         write_signal(&path, 32, true)?;
-        tx.send(path)?;
+        tx.send(path.clone())?;
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(5))?,
+            Event::Classifying
+        ));
+        let Event::Ranked {
+            path: ranked,
+            selected,
+            mut withdrawn,
+        } = events.recv_timeout(Duration::from_secs(5))?
+        else {
+            panic!("missing ranking result")
+        };
+        assert_eq!(ranked, path);
+        assert_eq!(selected, index < 3);
+        withdrawn.sort();
+        if index == 3 {
+            assert_eq!(
+                withdrawn,
+                [1, 2, 3].map(|i| format!("{i}-150000000Hz-{i}.wav"))
+            );
+        } else {
+            assert!(withdrawn.is_empty());
+        }
         // Observe each snapshot while the sender is still open. Closing it here
         // would let the final archive pass mask a missed live notification.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -125,7 +149,7 @@ fn test_shutdown_recovers_missing_notifications_without_double_counting() -> Res
         assert_eq!(tx.try_send(path).is_ok(), id == 1);
     }
     drop(tx);
-    start(dir, rx)?.join().unwrap()?;
+    start(dir, rx, None)?.join().unwrap()?;
     assert_eq!(dir.join("speech").read_dir()?.count(), 3);
     Ok(())
 }

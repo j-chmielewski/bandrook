@@ -16,6 +16,9 @@ use std::{
 
 type Writer = WavWriter<BufWriter<File>>;
 struct Channel {
+    id: u64,
+    hz: i64,
+    start_ms: u64,
     path: PathBuf,
     bin: usize,
     last: u64,
@@ -27,12 +30,27 @@ struct Channel {
     w: Writer,
 }
 impl Channel {
-    fn finish(self, completed: &mut Option<SyncSender<PathBuf>>) -> Result<()> {
+    fn finish(
+        self,
+        events: &crate::session::Events,
+        completed: &mut Option<SyncSender<PathBuf>>,
+    ) -> Result<()> {
         log::debug!("Finalizing recording: {}", self.path.display());
+        let seconds = self.w.duration() as f32 / self.w.spec().sample_rate as f32;
         self.w
             .finalize()
             .with_context(|| format!("finalizing {}", self.path.display()))?;
         log::info!("Saved recording: {}", self.path.display());
+        // Queue the row first so even an immediate ranking result has a matching WAV.
+        if let Some(tx) = events {
+            let _ = tx.send(crate::session::Event::Saved {
+                path: self.path.clone(),
+                id: self.id,
+                hz: self.hz,
+                start_ms: self.start_ms,
+                seconds,
+            });
+        }
         // Publish only finalized headers. A slow classifier must never stall IQ processing.
         if let Some(tx) = completed {
             match tx.try_send(self.path) {
@@ -59,6 +77,7 @@ pub struct Spectrum {
 }
 
 pub struct Scanner {
+    pub events: crate::session::Events,
     pub spectrum: Option<SyncSender<Spectrum>>,
     center: u64,
     fs: u32,
@@ -105,13 +124,14 @@ impl Scanner {
             frame: 0,
             period: (fs as u64 * 20 / 1000 / (n as u64 / 2)).max(1),
             seq: 0,
+            events: None,
             completed: None,
             spectrum: None,
         })
     }
     pub fn reset(&mut self) -> Result<()> {
         for ch in self.channels.drain(..) {
-            ch.finish(&mut self.completed)?;
+            ch.finish(&self.events, &mut self.completed)?;
         }
         self.history.clear();
         self.input.clear();
@@ -260,7 +280,12 @@ impl Scanner {
             log::debug!("Opening recording: {}", path.display());
             let file =
                 File::create_new(&path).with_context(|| format!("creating {}", path.display()))?;
+            // The first saved hop predates detection by the buffered pre-roll.
+            let start_sample = (self.frame - self.history.len() as u64) * (self.n as u64 / 2);
             let mut c = Channel {
+                id: self.seq,
+                hz,
+                start_ms: start_sample * 1000 / u64::from(self.fs),
                 path: path.clone(),
                 bin,
                 last: self.frame,
@@ -293,11 +318,16 @@ impl Scanner {
             }
             log::info!("RX {hz} Hz -> {}", path.display());
             self.channels.push(c);
+            if let Some(tx) = &self.events {
+                let _ = tx.send(crate::session::Event::Opened);
+            }
         }
         let mut i = 0;
         while i < self.channels.len() {
             if self.frame - self.channels[i].last >= self.period * 15 {
-                self.channels.swap_remove(i).finish(&mut self.completed)?;
+                self.channels
+                    .swap_remove(i)
+                    .finish(&self.events, &mut self.completed)?;
             } else {
                 i += 1
             }

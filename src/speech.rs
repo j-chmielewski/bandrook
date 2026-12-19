@@ -1,4 +1,5 @@
 //! Incremental v2 ranking for live and archived 10 MS/s sessions.
+use crate::session::{Event, Events};
 use anyhow::{Context, Result, ensure};
 use rustfft::{Fft, FftPlanner, num_complex::Complex64};
 use std::{
@@ -170,7 +171,7 @@ fn publish(dir: &Path, rank: &Ranking) -> Result<()> {
     Ok(())
 }
 
-fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<()> {
+fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<(bool, Vec<String>)> {
     log::debug!("Ranking finalized WAV: {}", path.display());
     let removed = rank.add(path)?;
     let name = path
@@ -179,7 +180,7 @@ fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<()> {
         .context("invalid recording name")?;
     let added = rank.selected.contains(name);
     if !added && removed.is_empty() {
-        return Ok(());
+        return Ok((added, removed));
     }
     let links = dir.join("speech");
     if added {
@@ -198,10 +199,36 @@ fn update(dir: &Path, rank: &mut Ranking, path: &Path) -> Result<()> {
         removed.len(),
         rank.selected.len()
     );
-    Ok(())
+    Ok((added, removed))
 }
 
-pub fn start(dir: &Path, rx: Receiver<PathBuf>) -> Result<thread::JoinHandle<Result<()>>> {
+fn classify(dir: &Path, rank: &mut Ranking, path: &Path, events: &Events) -> Result<()> {
+    let Some(tx) = events else {
+        return update(dir, rank, path).map(|_| ());
+    };
+    let _ = tx.send(Event::Classifying);
+    // Publish the delta only after the playlist and its links have been updated.
+    match update(dir, rank, path) {
+        Ok((selected, withdrawn)) => {
+            let _ = tx.send(Event::Ranked {
+                path: path.to_owned(),
+                selected,
+                withdrawn,
+            });
+            Ok(())
+        }
+        Err(error) => {
+            let _ = tx.send(Event::RankingFailed);
+            Err(error)
+        }
+    }
+}
+
+pub fn start(
+    dir: &Path,
+    rx: Receiver<PathBuf>,
+    events: Events,
+) -> Result<thread::JoinHandle<Result<()>>> {
     let dir = dir.to_owned();
     let mut rank = Ranking::new();
     fs::create_dir(dir.join("speech"))?;
@@ -211,7 +238,7 @@ pub fn start(dir: &Path, rx: Receiver<PathBuf>) -> Result<thread::JoinHandle<Res
         .spawn(move || {
             let mut done = HashSet::new();
             for path in rx {
-                update(&dir, &mut rank, &path)?;
+                classify(&dir, &mut rank, &path, &events)?;
                 done.insert(path);
             }
             // The archive is stable only after the sender closes. Recover notifications
@@ -219,7 +246,7 @@ pub fn start(dir: &Path, rx: Receiver<PathBuf>) -> Result<thread::JoinHandle<Res
             for entry in fs::read_dir(dir.join("all"))? {
                 let path = entry?.path();
                 if recording(&path) && !done.contains(&path) {
-                    update(&dir, &mut rank, &path)?;
+                    classify(&dir, &mut rank, &path, &events)?;
                     done.insert(path);
                 }
             }

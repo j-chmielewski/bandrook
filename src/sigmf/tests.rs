@@ -20,6 +20,7 @@ fn test_short_reads_preserve_sample_count_and_replay_without_radio() -> Result<(
     assert_eq!(fs::metadata(&data)?.len(), 4000000);
     let output = || Output {
         speech: false,
+        events: None,
         completed: None,
         output_dir: Some(dir.path().join("audio")),
         threshold_db: 12.,

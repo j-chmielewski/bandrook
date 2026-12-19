@@ -3,7 +3,7 @@
   languages.rust = { enable = true; channel = "stable"; version = "1.100.0"; };
   packages = with pkgs; [
     hackrf (python3.withPackages (ps: [ ps.numpy ]))
-    pkg-config fontconfig freetype libxkbcommon wayland vulkan-loader
+    pkg-config alsa-lib fontconfig freetype libxkbcommon wayland vulkan-loader
     libxcb libx11 libxext libxi openssl
   ];
 

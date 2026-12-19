@@ -1,11 +1,96 @@
 use super::*;
+use crate::session::Event;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Class {
+    Pending,
+    Speech,
+    Other,
+    Withdrawn,
+    Unranked,
+}
+
+#[derive(Default)]
+pub(super) struct Activity {
+    pub recording: usize,
+    pub classifying: bool,
+    pub failed: bool,
+}
+impl Activity {
+    pub fn apply(&mut self, clips: &mut Vec<Clip>, event: Event) {
+        match event {
+            Event::Opened => self.recording += 1,
+            Event::Saved {
+                path,
+                id,
+                hz,
+                start_ms,
+                seconds,
+            } => {
+                self.recording = self.recording.saturating_sub(1);
+                // Channels can close out of order. Keep the latest start at the top.
+                let index = clips.partition_point(|c| c.id > id);
+                clips.insert(
+                    index,
+                    Clip {
+                        id,
+                        start: start_ms / 1000,
+                        center: hz as f64 / 1e6,
+                        duration: seconds,
+                        class: if self.failed {
+                            Class::Unranked
+                        } else {
+                            Class::Pending
+                        },
+                        path: Some(path),
+                        level: 0,
+                    },
+                );
+            }
+            Event::Classifying => self.classifying = true,
+            Event::Ranked {
+                path,
+                selected,
+                withdrawn,
+            } => {
+                self.classifying = false;
+                for clip in clips {
+                    let Some(original) = &clip.path else { continue };
+                    if original == &path {
+                        clip.class = if selected {
+                            Class::Speech
+                        } else {
+                            Class::Other
+                        };
+                    } else if !withdrawn.is_empty()
+                        && original
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|name| withdrawn.iter().any(|old| old == name))
+                    {
+                        clip.class = Class::Withdrawn;
+                    }
+                }
+            }
+            Event::RankingFailed => {
+                self.failed = true;
+                self.classifying = false;
+                for clip in clips.iter_mut().filter(|c| c.class == Class::Pending) {
+                    clip.class = Class::Unranked;
+                }
+            }
+        }
+    }
+}
 
 pub(super) struct Clip {
     id: u64,
     start: u64,
     center: f64,
     duration: f32,
-    speech: bool,
+    pub class: Class,
+    pub path: Option<PathBuf>,
     level: usize,
 }
 
@@ -24,7 +109,12 @@ impl Prototype {
                     start: id * 4,
                     center: self.settings.center + offsets[id as usize % offsets.len()],
                     duration: 0.6 + (id * 19 % 86) as f32 / 10.,
-                    speech: !id.is_multiple_of(3),
+                    path: None,
+                    class: if !id.is_multiple_of(3) {
+                        Class::Speech
+                    } else {
+                        Class::Other
+                    },
                     level: 2 + id as usize % 4,
                 },
             );
@@ -48,7 +138,12 @@ impl Prototype {
                     start: start / 1000,
                     center: self.settings.center + offset as f64 / 1000. - 5.,
                     duration: (now - start) as f32 / 1000.,
-                    speech: matches!(offset, 1700 | 1825 | 3850 | 7100 | 7725),
+                    path: None,
+                    class: if matches!(offset, 1700 | 1825 | 3850 | 7100 | 7725) {
+                        Class::Speech
+                    } else {
+                        Class::Other
+                    },
                     level: 2 + offset as usize % 4,
                 },
             );
@@ -66,7 +161,7 @@ impl Prototype {
         let count = self
             .clips
             .iter()
-            .filter(|clip| !speech || clip.speech)
+            .filter(|clip| !speech || clip.class == Class::Speech)
             .count();
         row()
             .id(if speech { "speech" } else { "all" })
@@ -98,8 +193,22 @@ impl Prototype {
 
     fn clip_row(&self, clip: &Clip, cx: &mut Context<Self>) -> impl IntoElement {
         let id = clip.id;
-        let selected = self.selected == Some(id);
+        let playing = self.player.id() == Some(id);
+        let selected = if clip.path.is_some() {
+            playing
+        } else {
+            self.selected == Some(id)
+        };
+        let path = clip.path.clone();
+        let (color, text) = match clip.class {
+            Class::Speech => (GREEN, "Speech"),
+            Class::Pending => (AMBER, "Pending"),
+            Class::Withdrawn => (MUTED, "Withdrawn"),
+            Class::Other => (0x777d8a, "Other"),
+            Class::Unranked => (RED, "Unranked"),
+        };
         columns()
+            .w_full()
             .id(("clip", id))
             .h(px(40.))
             .border_b_1()
@@ -108,7 +217,11 @@ impl Prototype {
             .bg(rgb(if selected { 0x333757 } else { BG }))
             .hover(|d| d.bg(rgb(HOVER)))
             .on_click(cx.listener(move |view, _, _, cx| {
-                view.selected = Some(id);
+                if let Some(path) = &path {
+                    view.player.toggle(id, path);
+                } else {
+                    view.selected = Some(id);
+                }
                 cx.notify();
             }))
             .child(
@@ -116,7 +229,12 @@ impl Prototype {
                     .w(px(90.))
                     .font_family(MONO)
                     .text_color(rgb(MUTED))
-                    .child(clock(clip.start)),
+                    .text_size(px(12.))
+                    .child(if clip.path.is_some() {
+                        format!("{} {}", if playing { "■" } else { "▶" }, clock(clip.start))
+                    } else {
+                        clock(clip.start)
+                    }),
             )
             .child(
                 div()
@@ -128,31 +246,41 @@ impl Prototype {
                 div()
                     .w(px(110.))
                     .font_family(MONO)
-                    .child(format!("{:.1} s", clip.duration)),
+                    .child(format!("{:.2} s", clip.duration)),
             )
-            .child(
-                row()
-                    .w(px(100.))
-                    .gap(px(3.))
-                    .items_end()
-                    .children((0..5).map(|i| {
-                        div()
-                            .w(px(4.))
-                            .h(px(5. + 3. * i as f32))
-                            .rounded(px(1.))
-                            .bg(rgb(if i < clip.level { CYAN } else { EDGE }))
-                    })),
-            )
-            .child(
-                row()
-                    .w(px(112.))
-                    .gap_2()
-                    .child(dot(if clip.speech { GREEN } else { 0x777d8a }))
-                    .child(if clip.speech { "Speech" } else { "Other" }),
-            )
+            .when(self.source.is_some(), |d| {
+                d.child(
+                    div()
+                        .w(px(100.))
+                        .font_family(MONO)
+                        .text_color(rgb(MUTED))
+                        .child(format!("#{id}")),
+                )
+            })
+            .when(self.source.is_none(), |d| {
+                d.child(
+                    row()
+                        .w(px(100.))
+                        .gap(px(3.))
+                        .items_end()
+                        .children((0..5).map(|i| {
+                            div()
+                                .w(px(4.))
+                                .h(px(5. + 3. * i as f32))
+                                .rounded(px(1.))
+                                .bg(rgb(if i < clip.level { CYAN } else { EDGE }))
+                        })),
+                )
+            })
+            .child(row().w(px(112.)).gap_2().child(dot(color)).child(text))
     }
 
     pub(super) fn transmissions(&self, cx: &mut Context<Self>) -> Div {
+        let count = self
+            .clips
+            .iter()
+            .filter(|c| !self.speech_only || c.class == Class::Speech)
+            .count();
         div()
             .flex_1()
             .min_h_0()
@@ -165,11 +293,50 @@ impl Prototype {
                     .child(self.tab(true, cx))
                     .child(self.tab(false, cx))
                     .child(div().flex_1())
-                    .child(label(if self.session == 0 {
-                        "Sample list  ·  No playback"
-                    } else {
-                        "Simulated clips  ·  No playback"
-                    })),
+                    .when_some(self.player.id(), |d, id| {
+                        let duration = self
+                            .clips
+                            .iter()
+                            .find(|c| c.id == id)
+                            .map_or(0., |c| c.duration);
+                        let pos = self.player.seconds();
+                        d.child(
+                            row()
+                                .gap_2()
+                                .id("audio-stop")
+                                .cursor_pointer()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.player.stop();
+                                    cx.notify();
+                                }))
+                                .child("■ Stop")
+                                .child(label(format!("#{id}  {pos:.1} / {duration:.1} s")))
+                                .child(
+                                    div().w(px(100.)).h(px(4.)).bg(rgb(EDGE)).child(
+                                        div()
+                                            .h_full()
+                                            .bg(rgb(CYAN))
+                                            .w(relative((pos / duration.max(0.001)).min(1.))),
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(self.player.id().is_none(), |d| {
+                        d.child(
+                            label(if let Some(error) = &self.player.error {
+                                error.clone()
+                            } else if let Some(source) = &self.source {
+                                source.message.clone()
+                            } else if self.session == 0 {
+                                "Sample list  ·  No playback".into()
+                            } else {
+                                "Simulated clips  ·  No playback".into()
+                            })
+                            .min_w_0()
+                            .when(self.player.error.is_some(), |s| s.text_color(rgb(RED)))
+                            .truncate(),
+                        )
+                    }),
             )
             .child(
                 columns().h(px(28.)).bg(rgb(PANEL)).children(
@@ -177,7 +344,14 @@ impl Prototype {
                         ("TIME", 90.),
                         ("FREQUENCY", 0.),
                         ("DURATION", 110.),
-                        ("SIGNAL", 100.),
+                        (
+                            if self.source.is_some() {
+                                "FILE"
+                            } else {
+                                "SIGNAL"
+                            },
+                            100.,
+                        ),
                         ("CLASS", 112.),
                     ]
                     .map(|(title, width)| {
@@ -188,25 +362,43 @@ impl Prototype {
                     }),
                 ),
             )
-            .child(
-                div()
-                    .id("list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(
-                        !self
-                            .clips
-                            .iter()
-                            .any(|clip| !self.speech_only || clip.speech),
-                        |d| d.child(label("Waiting for a simulated transmission…").p_4()),
+            .when(count == 0, |d| {
+                d.child(
+                    label(if self.source.is_none() {
+                        "Waiting for a simulated transmission…"
+                    } else if self.speech_only {
+                        "No speech candidates yet. Check All for completed recordings."
+                    } else {
+                        "No completed recordings yet."
+                    })
+                    .p_4(),
+                )
+            })
+            .when(count > 0, |d| {
+                d.child(
+                    uniform_list(
+                        (
+                            if self.speech_only {
+                                "speech-list"
+                            } else {
+                                "all-list"
+                            },
+                            self.session,
+                        ),
+                        count,
+                        cx.processor(|view, range: std::ops::Range<usize>, _, cx| {
+                            view.clips
+                                .iter()
+                                .filter(|clip| !view.speech_only || clip.class == Class::Speech)
+                                .skip(range.start)
+                                .take(range.len())
+                                .map(|clip| view.clip_row(clip, cx).into_any_element())
+                                .collect()
+                        }),
                     )
-                    .children(
-                        self.clips
-                            .iter()
-                            .filter(|clip| !self.speech_only || clip.speech)
-                            .map(|clip| self.clip_row(clip, cx).into_any_element()),
-                    ),
-            )
+                    .flex_1()
+                    .min_h_0(),
+                )
+            })
     }
 }
