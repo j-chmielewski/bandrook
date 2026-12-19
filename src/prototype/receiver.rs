@@ -21,6 +21,7 @@ pub(super) struct Capture {
     samples: u64,
 }
 pub(super) struct Source {
+    pub backend: crate::Backend,
     pub capture: Option<Capture>,
     pub failed: bool,
     pub message: String,
@@ -33,7 +34,7 @@ struct Job {
     task: JoinHandle<Result<u64>>,
 }
 impl Source {
-    pub fn new(path: Option<PathBuf>) -> Result<Self> {
+    pub fn new(path: Option<PathBuf>, backend: crate::Backend) -> Result<Self> {
         let capture = if let Some(path) = path {
             let input = Replay::open(&path)?;
             ensure!(input.rate == 10_000_000, "GUI replay requires 10 MS/s");
@@ -52,6 +53,7 @@ impl Source {
             "Press Scan to open HackRF One and save recordings."
         };
         Ok(Self {
+            backend,
             capture,
             failed: false,
             message: message.into(),
@@ -73,6 +75,7 @@ impl Source {
         self.capture.as_ref().map(|c| c.samples / 10_000_000)
     }
     fn start(&mut self, request: Request) -> Result<()> {
+        let backend = self.backend;
         let capture = self.capture.clone();
         let kind = if capture.is_some() { "replay" } else { "live" };
         self.failed = false;
@@ -127,6 +130,7 @@ impl Source {
                         input.play(out, &flag, Some(tx))
                     } else {
                         let radio = Radio {
+                            backend,
                             center_hz: (settings.center * 1e6).round() as u64,
                             sample_rate: 10_000_000,
                             lna_gain: settings.lna,

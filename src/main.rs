@@ -4,6 +4,8 @@ mod prototype;
 mod scanner;
 mod session;
 mod sigmf;
+#[cfg(feature = "soapy")]
+mod soapy;
 mod speech;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -34,6 +36,9 @@ enum Command {
         /// Use a synthetic preview without a radio or files.
         #[arg(long, conflicts_with = "replay")]
         synthetic: bool,
+        /// Hardware backend for live reception only.
+        #[arg(long,value_enum,default_value_t=Backend::Native,conflicts_with_all=["synthetic","replay"])]
+        backend: Backend,
     },
     /// Rank a completed 10 MS/s WAV session without opening USB.
     Review { session: PathBuf },
@@ -60,8 +65,16 @@ enum Command {
         output: Output,
     },
 }
+#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
+enum Backend {
+    Native,
+    #[cfg(feature = "soapy")]
+    Soapy,
+}
 #[derive(Args)]
 struct Radio {
+    #[arg(long,value_enum,default_value_t=Backend::Native)]
+    backend: Backend,
     #[arg(long, value_parser = clap::value_parser!(u64).range(1_000_000..=6_000_000_000))]
     center_hz: u64,
     #[arg(long, default_value = "8000000", value_parser = clap::value_parser!(u32).range(2_000_000..=20_000_000))]
@@ -119,13 +132,18 @@ impl Output {
 }
 const BLOCK: usize = 131072;
 impl Radio {
-    fn start(&self) -> Result<seify_hackrfone::RxStream> {
+    fn start(&self) -> Result<Box<dyn live::Input>> {
         ensure!(
             self.lna_gain.is_multiple_of(8) && self.vga_gain.is_multiple_of(2),
             "LNA and VGA gains must be multiples of 8 and 2 dB respectively"
         );
+        #[cfg(feature = "soapy")]
+        if self.backend == Backend::Soapy {
+            return soapy::open(self);
+        }
         log::debug!(
-            "Opening HackRF: center_hz={} sample_rate={}",
+            "Opening {:?} HackRF: center_hz={} sample_rate={}",
+            self.backend,
             self.center_hz,
             self.sample_rate
         );
@@ -144,7 +162,7 @@ impl Radio {
             self.center_hz,
             self.sample_rate
         );
-        Ok(stream)
+        Ok(Box::new(stream))
     }
 }
 fn main() -> ExitCode {
@@ -161,18 +179,23 @@ fn main() -> ExitCode {
         args.push("gui".into());
     }
     let cli = Cli::parse_from(args);
-    if let Command::Gui { replay, synthetic } = cli.command {
+    if let Command::Gui {
+        replay,
+        synthetic,
+        backend,
+    } = cli.command
+    {
         #[cfg(feature = "gui")]
         {
             env_logger::Builder::from_env(
                 env_logger::Env::default().default_filter_or("warn,omniband=info"),
             )
             .init();
-            return prototype::run(replay, synthetic);
+            return prototype::run(replay, synthetic, backend);
         }
         #[cfg(not(feature = "gui"))]
         {
-            let _ = (replay, synthetic);
+            let _ = (replay, synthetic, backend);
             eprintln!("Build with --features gui or run omniband-gui in devenv.");
             return ExitCode::FAILURE;
         }

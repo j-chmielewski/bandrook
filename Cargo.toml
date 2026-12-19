@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+soapysdr = { version = "0.5.1", optional = true }
+bytemuck = {version="1", optional=true}
+num-complex = {version="0.4", features=["bytemuck"], optional=true}
 cpal = { version = "0.16", optional = true }
 crossbeam-queue = { version = "0.3", optional = true }
 fs2 = "0.4"
@@ -27,6 +30,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [features]
 default = ["gui"]
+soapy = ["dep:soapysdr", "dep:bytemuck", "dep:num-complex"]
 gui = ["dep:cpal", "dep:crossbeam-queue", "dep:gpui", "dep:gpui_platform", "dep:image"]
 
 [target.'cfg(windows)'.dependencies]

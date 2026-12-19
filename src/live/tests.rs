@@ -8,7 +8,7 @@ struct Fake<'a> {
     stop: Option<&'a AtomicBool>,
 }
 impl Input for Fake<'_> {
-    fn read(&mut self) -> Result<&[u8]> {
+    fn read(&mut self, _: usize, _: &AtomicBool) -> Result<&[u8]> {
         ensure!(self.left > 0, "mock disconnect");
         self.left -= 1;
         if self.left == 0
@@ -143,6 +143,7 @@ fn test_gap_splits_wav_without_rewinding_spectrum_or_recording_time() -> Result<
 fn fixture() -> (Radio, Output) {
     (
         Radio {
+            backend: crate::Backend::Native,
             center_hz: 145_000_000,
             sample_rate: 10_000_000,
             lna_gain: 24,

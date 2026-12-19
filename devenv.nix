@@ -3,9 +3,10 @@ let deps = import ./nix/dependencies.nix { inherit pkgs; }; in
 {
   languages.rust = { enable = true; channel = "stable"; version = "1.100.0"; };
   packages = deps.native ++ deps.libraries ++ (with pkgs; [
-    hackrf (python3.withPackages (ps: [ ps.numpy ]))
+    hackrf soapysdr soapyhackrf (python3.withPackages (ps: [ ps.numpy ]))
   ]);
   env.NIX_LDFLAGS = deps.ldflags;
+  env.SOAPY_SDR_PLUGIN_PATH = pkgs.lib.makeSearchPath pkgs.soapysdr.searchPath [ pkgs.soapyhackrf ];
   scripts.omniband-gui.exec = ''
     set -e
     cd "$DEVENV_ROOT"

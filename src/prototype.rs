@@ -32,7 +32,11 @@ const PAD: f32 = 18.;
 
 static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn run(path: Option<std::path::PathBuf>, synthetic: bool) -> std::process::ExitCode {
+pub fn run(
+    path: Option<std::path::PathBuf>,
+    synthetic: bool,
+    backend: crate::Backend,
+) -> std::process::ExitCode {
     log::debug!("Opening GPUI window: replay={}", path.is_some());
     if let Err(e) =
         ctrlc::set_handler(|| INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed))
@@ -41,7 +45,7 @@ pub fn run(path: Option<std::path::PathBuf>, synthetic: bool) -> std::process::E
         return std::process::ExitCode::FAILURE;
     }
     let source = match (!synthetic)
-        .then(|| receiver::Source::new(path))
+        .then(|| receiver::Source::new(path, backend))
         .transpose()
     {
         Ok(source) => source,
@@ -351,7 +355,11 @@ impl Prototype {
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if self.live() {
-                        "HACKRF ONE"
+                        if self.source.as_ref().unwrap().backend == crate::Backend::Native {
+                            "HACKRF ONE"
+                        } else {
+                            "SOAPY · HACKRF"
+                        }
                     } else if self.replay() {
                         "REPLAY"
                     } else {

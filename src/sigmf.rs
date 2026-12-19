@@ -31,7 +31,8 @@ pub fn capture(radio: &Radio, seconds: u32, base: &Path, running: &AtomicBool) -
         let b = stream
             .as_mut()
             .context("missing RX stream")?
-            .read_sync(dest.len())?;
+            .read(dest.len(), running)?;
+        ensure!(running.load(Ordering::Relaxed), "capture interrupted");
         dest[..b.len()].copy_from_slice(b);
         Ok(b.len())
     })

@@ -13,12 +13,17 @@ use std::{
     thread,
 };
 
-trait Input {
-    fn read(&mut self) -> Result<&[u8]>;
+pub trait Input {
+    fn read(&mut self, limit: usize, running: &AtomicBool) -> Result<&[u8]>;
+}
+impl Input for Box<dyn Input> {
+    fn read(&mut self, limit: usize, running: &AtomicBool) -> Result<&[u8]> {
+        (**self).read(limit, running)
+    }
 }
 impl Input for seify_hackrfone::RxStream {
-    fn read(&mut self) -> Result<&[u8]> {
-        self.read_sync(BLOCK).context("HackRF read failed")
+    fn read(&mut self, limit: usize, _: &AtomicBool) -> Result<&[u8]> {
+        self.read_sync(limit).context("HackRF read failed")
     }
 }
 
@@ -86,7 +91,10 @@ fn acquire(
     let mut offset = 0;
     let mut lost = 0;
     while running.load(Ordering::Relaxed) {
-        let b = stream.read()?;
+        let b = stream.read(BLOCK, running)?;
+        if b.is_empty() && !running.load(Ordering::Relaxed) {
+            break;
+        }
         ensure!(
             !b.is_empty() && b.len().is_multiple_of(2),
             "Invalid IQ block"

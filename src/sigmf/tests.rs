@@ -1,6 +1,7 @@
 use super::*;
 fn settings() -> Radio {
     Radio {
+        backend: crate::Backend::Native,
         center_hz: 147_000_000,
         sample_rate: 2_000_000,
         lna_gain: 8,
