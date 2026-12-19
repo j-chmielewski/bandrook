@@ -169,7 +169,11 @@ impl Scanner {
             if self.channels.len() >= self.max {
                 continue;
             }
-            let bin = k;
+            let bin = carrier_bin(&self.power, k, bw);
+            // A distant sideband can converge on a channel already opened in this frame.
+            if self.channels.iter().any(|c| c.bin.abs_diff(bin) <= radius) {
+                continue;
+            }
             let hz = self.center as i64
                 + (bw * (bin as isize - self.n as isize / 2) as f32).round() as i64;
             self.seq += 1;
@@ -220,6 +224,39 @@ impl Scanner {
         Ok(())
     }
 }
+
+/// Estimate the carrier once at channel opening so the phase stays continuous during playback.
+fn carrier_bin(power: &[f32], peak: usize, bin_hz: f32) -> usize {
+    // FM sidebands can be stronger than the carrier. Recenter the passband to include
+    // the opposite sideband even when the first window only catches part of it.
+    let radius = (7500. / bin_hz).floor() as usize;
+    let max_shift = (5000. / bin_hz).ceil() as usize;
+    let mut center = peak;
+    for _ in 0..4 {
+        let mut moment = 0.;
+        let mut total = 0.;
+        for bin in center - radius..=center + radius {
+            // Ignore the receiver's DC spur and weak noise around the selected peak.
+            let energy = power[bin];
+            if bin.abs_diff(power.len() / 2) < 3 || energy < power[peak] * 0.01 {
+                continue;
+            }
+            moment += (bin as f32 - center as f32) * energy;
+            total += energy;
+        }
+        // Bound the search to one NFM deviation so adjacent channels cannot pull it indefinitely.
+        let next = (center as f32 + moment / total).round() as usize;
+        // Keep the direction of a large correction. Falling back to the original peak
+        // would make a weak outer sideband look like a separate carrier.
+        let next = next.clamp(peak - max_shift, peak + max_shift);
+        if next == center {
+            break;
+        }
+        center = next;
+    }
+    center
+}
+
 // Select a narrow spectral slice, inverse transform and overlap-add Hann frames.
 fn render(c: &mut Channel, s: &[C], fs: u32, frame: u64, ifft: &dyn Fft<f32>) -> Result<()> {
     let m = ifft.len();
