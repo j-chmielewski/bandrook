@@ -1,5 +1,7 @@
 # Bandrook
 
+![Bandrook desktop showing the radio spectrum, waterfall and recorded channels with example frequencies](res/bandrook.png)
+
 Bandrook monitors the entire bandwidth of one SDR stream at once. It detects active channels without hopping between frequencies and records simultaneous narrowband FM transmissions as separate WAV files. The desktop and command line use the same receiver and signal processing code.
 
 The desktop shows a live spectrum, waterfall and recording markers. Click a finalized recording to play it. The **Speech** tab highlights likely speech using a local signal classifier. The **All** tab keeps every recording, including noise and signals the classifier missed.
